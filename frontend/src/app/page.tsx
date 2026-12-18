@@ -1,69 +1,232 @@
-import Image from "next/image";
+"use client"
+
+import { useRef, useState } from "react"
+import { useRouter } from "next/navigation"
+
+type Recipe = {
+  id: number
+  title: string
+  description: string
+  duration: string
+  image: string
+  favorite: boolean
+}
+
+const starterRecipes: Recipe[] = [
+  {
+    id: 1,
+    title: "Gajar Halwa",
+    description: "Rich, slow-cooked carrot pudding with nuts and a hint of cardamom.",
+    duration: "30 min",
+    image:
+      "https://images.unsplash.com/photo-1601050690117-94f5f6fa8bd7?auto=format&fit=crop&w=1000&q=85",
+    favorite: false,
+  },
+  {
+    id: 2,
+    title: "Upma",
+    description: "A comforting South Indian breakfast made with roasted semolina.",
+    duration: "15 min",
+    image:
+      "https://images.unsplash.com/photo-1626132647523-66f5bf380027?auto=format&fit=crop&w=1000&q=85",
+    favorite: false,
+  },
+  {
+    id: 3,
+    title: "Poha",
+    description: "Light, flavourful flattened rice tossed with spices and peanuts.",
+    duration: "15 min",
+    image:
+      "https://images.unsplash.com/photo-1606491956689-2ea866880c84?auto=format&fit=crop&w=1000&q=85",
+    favorite: false,
+  },
+]
+
+function StarIcon({ filled }: { filled: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className="h-[19px] w-[19px]"
+      fill={filled ? "currentColor" : "none"}
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="m12 3 2.75 5.57 6.15.9-4.45 4.34 1.05 6.13L12 17.05l-5.5 2.89 1.05-6.13L3.1 9.47l6.15-.9L12 3Z" />
+    </svg>
+  )
+}
 
 export default function Home() {
+  const [recipes, setRecipes] = useState(starterRecipes)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const router = useRouter()
+  const [uploading, setUploading] = useState(false)
+  const [uploadError, setUploadError] = useState("")
+  const toggleFavorite = (id: number) => {
+    setRecipes((current) =>
+      current.map((recipe) =>
+        recipe.id === id ? { ...recipe, favorite: !recipe.favorite } : recipe,
+      ),
+    )
+  }
+
+
+const handleRecipeUpload = async (file?: File) => {
+  if (!file) return
+
+  if (!file.type.startsWith("video/")) {
+    setUploadError("Please select a video file.")
+    return
+  }
+
+  setUploading(true)
+  setUploadError("")
+
+  try {
+    // 1. Request AWS presigned URL
+    const response = await fetch("http://localhost:8000/upload", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        filename: file.name,
+        content_type: file.type || "video/mp4",
+      }),
+    })
+
+    const data = await response.json()
+
+    if (!response.ok) {
+      throw new Error(data.detail || "Could not prepare upload.")
+    }
+
+    if (!data.presigned_url || !data.s3_key) {
+      throw new Error("Invalid upload response from backend.")
+    }
+
+    // 2. Upload video directly to AWS S3
+    const uploadResponse = await fetch(data.presigned_url, {
+      method: "PUT",
+      headers: {
+        "Content-Type": file.type || "video/mp4",
+      },
+      body: file,
+    })
+
+    if (!uploadResponse.ok) {
+      throw new Error("AWS video upload failed.")
+    }
+
+    // 3. Create local preview for immediate editor playback
+    const videoUrl = URL.createObjectURL(file)
+
+    // 4. Navigate to recipe editor
+    const params = new URLSearchParams({
+      videoUrl,
+      s3Key: data.s3_key,
+      title: file.name.replace(/\.[^.]+$/, "").replace(/[-_]/g, " "),
+    })
+
+    router.push(`/add-recipe?${params.toString()}`)
+
+  } catch (error) {
+    setUploadError(
+      error instanceof Error ? error.message : "Video upload failed."
+    )
+  } finally {
+    setUploading(false)
+  }
+}
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <main className="dashboard-shell">
+      <header className="topbar">
+        <a className="brand" href="/" aria-label="Andaaz-Se home">
+          Andaaz - Se
+        </a>
+        <button className="profile-button" type="button" aria-label="Profile">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="8" r="3.5" />
+            <path d="M4.5 20c.7-3.5 3.2-5.4 7.5-5.4s6.8 1.9 7.5 5.4" />
+          </svg>
+        </button>
+      </header>
+
+      <section className="upload-section" aria-labelledby="upload-heading">
+        <button
+          className="upload-tile"
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          aria-label="Choose a recipe file to upload"
+        >
+          <span className="plus-icon">+</span>
+        </button>
+        <input
+          ref={fileInputRef}
+          className="visually-hidden"
+          type="file"
+          accept="video/*,.mp4,.mov,.avi,.webm"
+          onChange={(event) => {
+            handleRecipeUpload(event.target.files?.[0])
+            event.currentTarget.value = ""
+          }}
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+        <div className="upload-copy">
+          <h1 id="upload-heading">Upload your recipe</h1>
+          <p>Upload the recipe to your collection and keep your favourite dishes in one place.</p>
+                    {uploading && (
+            <p className="upload-status">
+              Uploading video to AWS... Please wait.
+            </p>
+          )}
+
+          {uploadError && (
+            <p className="upload-error" role="alert">
+              {uploadError}
+            </p>
+          )}
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+      </section>
+
+      <section className="recipes-section" aria-labelledby="recipes-heading">
+        <h2 id="recipes-heading" className="section-heading">Your Recipes</h2>
+        <div className="recipe-grid">
+          {recipes.map((recipe) => (
+            <article className="recipe-card" key={recipe.id}>
+              <div className="recipe-thumbnail">
+                <img
+                  src={recipe.image}
+                  alt={recipe.title}
+                  loading="lazy"
+                  onError={(event) => {
+                    event.currentTarget.style.opacity = "0"
+                  }}
+                />
+                <span className="duration-badge">{recipe.duration}</span>
+              </div>
+              <div className="recipe-details">
+                <div className="recipe-title-row">
+                  <h3>{recipe.title}</h3>
+                  <button
+                    type="button"
+                    className={`favorite-button ${recipe.favorite ? "is-favorite" : ""}`}
+                    onClick={() => toggleFavorite(recipe.id)}
+                    aria-label={recipe.favorite ? `Remove ${recipe.title} from favourites` : `Add ${recipe.title} to favourites`}
+                    aria-pressed={recipe.favorite}
+                  >
+                    <StarIcon filled={recipe.favorite} />
+                  </button>
+                </div>
+                <p className="recipe-description">{recipe.description}</p>
+              </div>
+            </article>
+          ))}
         </div>
-      </main>
-    </div>
-  );
+      </section>
+    </main>
+  )
 }
