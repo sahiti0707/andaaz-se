@@ -17,6 +17,12 @@ type Ingredient = {
   unit: string
 }
 
+type TranscriptSegment = {
+  start: number
+  end: number
+  text: string
+}
+
 function formatTime(seconds: number) {
   const value = Math.max(0, Math.floor(seconds || 0))
   return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`
@@ -31,6 +37,10 @@ export default function AddRecipePage() {
   const [title, setTitle] = useState("")
   const [transcript, setTranscript] = useState("")
   const [status, setStatus] = useState("waiting")
+  const [jobId, setJobId] = useState("")
+  const [transcriptSegments, setTranscriptSegments] = useState<TranscriptSegment[]>([])
+  const [originalTranscriptSegments, setOriginalTranscriptSegments] = useState<TranscriptSegment[]>([])
+  const [transcriptError, setTranscriptError] = useState("")
   const [currentTime, setCurrentTime] = useState(0)
   const [timestamps, setTimestamps] = useState<Timestamp[]>([])
   const [timestampText, setTimestampText] = useState("")
@@ -44,13 +54,19 @@ export default function AddRecipePage() {
     setVideoUrl(params.get("videoUrl") || "")
     setS3Key(params.get("s3Key") || "")
     setTitle(params.get("title") || "")
-    
+
     // Optional data supplied by the backend.
     const receivedTranscript = params.get("transcription")
     if (receivedTranscript) setTranscript(receivedTranscript)
 
     const receivedStatus = params.get("transcriptionStatus")
     if (receivedStatus) setStatus(receivedStatus)
+
+    const receivedJobId = params.get("jobId") || params.get("job_id")
+    if (receivedJobId) {
+      setJobId(receivedJobId)
+      setStatus("processing")
+    }
 
     const receivedTimestamps = params.get("timestamps")
     if (receivedTimestamps) {
@@ -61,6 +77,55 @@ export default function AddRecipePage() {
       }
     }
   }, [])
+
+  useEffect(() => {
+    if (!jobId) return
+
+    let cancelled = false
+    let intervalId: ReturnType<typeof setInterval> | null = null
+
+    const fetchTranscript = async () => {
+      try {
+        const res = await fetch(`http://localhost:8000/transcription/${jobId}`)
+        const data = await res.json()
+
+        if (!res.ok) {
+          throw new Error(data.detail || "Could not fetch transcription.")
+        }
+
+        if (cancelled) return
+
+        if (data.status === "completed") {
+          const segments: TranscriptSegment[] = Array.isArray(data.segments) ? data.segments : []
+          setTranscriptSegments(segments)
+          setOriginalTranscriptSegments(segments)
+          setTranscript(segments.map((s) => s.text).join("\n"))
+          setStatus("completed")
+          setTranscriptError("")
+          if (intervalId) clearInterval(intervalId)
+        } else if (data.status === "failed") {
+          setStatus("failed")
+          setTranscriptError("Transcription failed.")
+          if (intervalId) clearInterval(intervalId)
+        } else {
+          setStatus("processing")
+        }
+      } catch (err) {
+        if (cancelled) return
+        setStatus("failed")
+        setTranscriptError(err instanceof Error ? err.message : "Could not fetch transcription.")
+        if (intervalId) clearInterval(intervalId)
+      }
+    }
+
+    fetchTranscript()
+    intervalId = setInterval(fetchTranscript, 3000)
+
+    return () => {
+      cancelled = true
+      if (intervalId) clearInterval(intervalId)
+    }
+  }, [jobId])
 
   const addTimestamp = () => {
     const time = videoRef.current?.currentTime ?? 0
@@ -81,6 +146,15 @@ export default function AddRecipePage() {
     setTimestamps(items =>
       items.map(item => item.id === id ? { ...item, text } : item)
     )
+    setSaved(false)
+  }
+
+  const updateTranscriptSegment = (index: number, text: string) => {
+    setTranscriptSegments((items) => {
+      const next = items.map((item, i) => (i === index ? { ...item, text } : item))
+      setTranscript(next.map((s) => s.text).join("\n"))
+      return next
+    })
     setSaved(false)
   }
 
@@ -126,6 +200,8 @@ export default function AddRecipePage() {
       videoUrl,
       s3Key,
       transcript,
+      transcriptSegments,
+      originalTranscriptSegments,
       timestamps,
       steps,
       ingredients
@@ -223,9 +299,34 @@ export default function AddRecipePage() {
           </div>
 
           <div className="transcript-panel">
-            {transcript || (
+            {transcriptSegments.length > 0 ? (
+              <div className="transcript-segments">
+                {transcriptSegments.map((segment, index) => (
+                  <div className="transcript-segment" key={`${segment.start}-${segment.end}-${index}`}>
+                    <button
+                      type="button"
+                      className="timestamp-time"
+                      onClick={() => {
+                        if (videoRef.current) videoRef.current.currentTime = segment.start
+                      }}
+                    >
+                      {formatTime(segment.start)} - {formatTime(segment.end)}
+                    </button>
+                    <textarea
+                      value={segment.text}
+                      onChange={(e) => updateTranscriptSegment(index, e.target.value)}
+                      aria-label={`Transcript segment ${index + 1}`}
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : transcript ? (
+              <p>{transcript}</p>
+            ) : (
               <p className="timestamp-empty">
-                Transcription will appear here when received from the backend.
+                {status === "processing" && "Processing transcript..."}
+                {status === "failed" && (transcriptError || "Transcription failed.")}
+                {status !== "processing" && status !== "failed" && "Transcription will appear here when received from the backend."}
               </p>
             )}
           </div>

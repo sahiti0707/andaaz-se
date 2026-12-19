@@ -121,14 +121,31 @@ const handleRecipeUpload = async (file?: File) => {
       throw new Error("AWS video upload failed.")
     }
 
-    // 3. Create local preview for immediate editor playback
+    // 3. Start transcription (backend returns job_id + segments when complete)
+    const transcribeResponse = await fetch("http://localhost:8000/transcribe", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        s3_key: data.s3_key,
+      }),
+    })
+
+    const transcribeData = await transcribeResponse.json()
+    if (!transcribeResponse.ok) {
+      throw new Error(transcribeData.detail || "Transcription failed.")
+    }
+
+    // 4. Create local preview for immediate editor playback
     const videoUrl = URL.createObjectURL(file)
 
-    // 4. Navigate to recipe editor
+    // 5. Navigate to recipe editor with job_id (transcript fetched by polling)
     const params = new URLSearchParams({
       videoUrl,
       s3Key: data.s3_key,
       title: file.name.replace(/\.[^.]+$/, "").replace(/[-_]/g, " "),
+      jobId: transcribeData.job_id,
     })
 
     router.push(`/add-recipe?${params.toString()}`)
@@ -180,7 +197,7 @@ const handleRecipeUpload = async (file?: File) => {
           <p>Upload the recipe to your collection and keep your favourite dishes in one place.</p>
                     {uploading && (
             <p className="upload-status">
-              Uploading video to AWS... Please wait.
+              Uploading video and transcribing audio... Please wait.
             </p>
           )}
 

@@ -14,7 +14,7 @@ export default function AddRecipe() {
   ])
   const [videoPlaying, setVideoPlaying] = useState(false)
   const [transcriptVisible, setTranscriptVisible] = useState(false)
-  const [transcript, setTranscript] = useState([])
+  const [transcript, setTranscript] = useState<{ time: string; text: string }[]>([])
   const [playbackSpeed, setPlaybackSpeed] = useState("1x")
   const [captions, setCaptions] = useState(false)
 
