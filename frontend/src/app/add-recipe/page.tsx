@@ -47,6 +47,9 @@ export default function AddRecipePage() {
   const [steps, setSteps] = useState<string[]>([])
   const [ingredients, setIngredients] = useState<Ingredient[]>([])
   const [saved, setSaved] = useState(false)
+  const [recipeData, setRecipeData] = useState<any>(null)
+  const [isGenerating, setIsGenerating] = useState(false)
+  const [generateError, setGenerateError] = useState("")
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -86,7 +89,7 @@ export default function AddRecipePage() {
 
     const fetchTranscript = async () => {
       try {
-        const res = await fetch(`http://localhost:8000/transcription/${jobId}`)
+        const res = await fetch(`http://localhost:8002/transcription/${jobId}`)
         const data = await res.json()
 
         if (!res.ok) {
@@ -212,6 +215,43 @@ export default function AddRecipePage() {
       setSaved(true)
     } catch {
       alert("Unable to save the draft in this browser.")
+    }
+  }
+
+  const generateRecipe = async () => {
+    if (!jobId) return
+
+    setIsGenerating(true)
+    setGenerateError("")
+    setRecipeData(null)
+
+    try {
+      const res = await fetch(`http://localhost:8002/generate-recipe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          job_id: jobId,
+          segments: transcriptSegments.map((s) => ({
+            start: s.start,
+            end: s.end,
+            text: s.text
+          }))
+        }),
+      })
+
+      const data = await res.json()
+
+      if (!res.ok) {
+        throw new Error(data.detail || "Recipe generation failed.")
+      }
+
+      setRecipeData(data)
+    } catch (err) {
+      setGenerateError(
+        err instanceof Error ? err.message : "Recipe generation failed."
+      )
+    } finally {
+      setIsGenerating(false)
     }
   }
 
@@ -376,7 +416,6 @@ export default function AddRecipePage() {
             onChange={e => setTimestampText(e.target.value)}
             placeholder="Describe cooking action..."
           />
-
         </aside>
       </section>
 
@@ -459,8 +498,76 @@ export default function AddRecipePage() {
             + Add ingredient
           </button>
         </div>
-
       </section>
+
+      {/* MILESTONE C: GENERATED RECIPE */}
+      {recipeData && (
+        <section className="generated-recipe-section">
+          <h2>Generated Recipe</h2>
+
+          <div className="recipe-overview">
+            <h3>{recipeData.recipe.recipe_title || "Generated Recipe"}</h3>
+            <p className="recipe-description">
+              {recipeData.agent_notes || ""}
+            </p>
+          </div>
+
+          <div className="recipe-details-grid">
+            <div className="recipe-ingredients">
+              <h3>Ingredients</h3>
+              {recipeData.recipe.steps.map((step: any, i: number) => (
+                <div key={i}>
+                  {step.ingredients && step.ingredients.length > 0 && (
+                    <p>
+                      {step.ingredients
+                        .map((ing: any) => ing.name)
+                        .join(", ")}&nbsp;·&nbsp;Confidence: {step.evidence.confidence}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="recipe-steps">
+              {recipeData.recipe.steps.map((step: any, i: number) => (
+                <div
+                  key={i}
+                  className="step-card"
+                  onClick={() => {
+                    if (videoRef.current) {
+                      const ts = step.timestamp || 0
+                      videoRef.current.currentTime = ts
+                    }
+                  }}
+                >
+                  <div className="step-info">
+                    <span className="step-number">{i + 1}</span>
+                    <strong>{step.instruction}</strong>
+                  </div>
+
+                  <div className="step-evidence">
+                    <span
+                      className={`evidence-badge ${step.evidence.classification}`}
+                    >
+                      {step.evidence.classification}
+                    </span>
+
+                    {step.uncertainty && step.uncertainty !== "None" && (
+                      <span className="uncertainty-note">
+                        {step.uncertainty}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="step-timestamp">
+                    {formatTime(step.timestamp)}s
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* FIXED FOOTER */}
       <footer className="recipe-editor-footer">
@@ -483,6 +590,17 @@ export default function AddRecipePage() {
             ✓
           </button>
         </div>
+
+        {jobId && !isGenerating && (
+          <button
+            className="generate-recipe-button"
+            onClick={generateRecipe}
+            disabled={transcriptSegments.length === 0}
+            aria-label="Generate recipe"
+          >
+            {isGenerating ? "Generating…" : "Generate Recipe"}
+          </button>
+        )}
       </footer>
 
     </main>

@@ -22,7 +22,7 @@ export default function UploadVideo() {
     setUploading(true)
 
     try {
-      const response = await fetch("http://localhost:8000/upload", {
+      const response = await fetch("http://localhost:8002/upload", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filename: file.name, content_type: file.type || "video/mp4" }),

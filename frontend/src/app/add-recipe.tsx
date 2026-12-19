@@ -1,23 +1,338 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useEffect } from "react"
+import { useRouter } from "next/navigation"
+
+type EvidenceBadge = "speech+vision" | "speech-only" | "vision-only" | "uncertain"
+
+type TranscriptSegment = { time: string; text: string }
+
+type GeneratedStep = {
+  id: number
+  text: string
+  start: number
+  end: number
+  speech: boolean
+  vision: boolean
+  uncertainty: string | null
+}
+
+type RecipeOverview = {
+  title: string
+  description: string
+  totalSteps: number
+}
+
+type VisualObservation = {
+  ingredients: string
+  cookingVessel: string
+  cookingAction: string
+  changes: string
+  uncertainties: string
+}
+
+/* ── Milestone C: Generate Recipe UI ─────────────────────────────── */
 
 export default function AddRecipe() {
+  const router = useRouter()
+
+  // URL params: jobId, videoUrl, s3Key, title (from upload flow)
+  const { searchParams } = new URL(window.location.href)
+  const jobId = searchParams.get("jobId") || ""
+  const videoUrl = searchParams.get("videoUrl") || ""
+  const s3Key = searchParams.get("s3Key") || ""
+  const defaultTitle = searchParams.get("title") || ""
+
   const [stepText, setStepText] = useState("")
-  const [steps, setSteps] = useState([
-    { id: 1, text: "Wash and chop vegetables" },
-    { id: 2, text: "Heat oil in pan" }
-  ])
-  const [ingredients, setIngredients] = useState([
+  const [steps, setSteps] = useState<GeneratedStep[]>([])
+  const [ingredients, setIngredients] = useState<{ id: number; name: string; quantity: string }[]>([
     { id: 1, name: "Carrots", quantity: "" },
     { id: 2, name: "Dal", quantity: "" }
   ])
   const [videoPlaying, setVideoPlaying] = useState(false)
   const [transcriptVisible, setTranscriptVisible] = useState(false)
-  const [transcript, setTranscript] = useState<{ time: string; text: string }[]>([])
+  const [transcript, setTranscript] = useState<TranscriptSegment[]>([])
   const [playbackSpeed, setPlaybackSpeed] = useState("1x")
   const [captions, setCaptions] = useState(false)
 
+  // Milestone C state
+  const [generateRecipe, setGenerateRecipe] = useState<{
+    jobId: string | null
+    segments: GeneratedStep[] | null
+    title: string
+  } | null>(null)
+  const [isGenerating, setIsGenerating] = useState(false)
+  const [generationError, setGenerationError] = useState<string | null>(null)
+  const [recipeOverview, setRecipeOverview] = useState<RecipeOverview | null>(null)
+  const [generatedSteps, setGeneratedSteps] = useState<GeneratedStep[]>([])
+  const [regenerateAllowed, setRegenerateAllowed] = useState(false)
+
+  /* ── Load transcript from URL params or backend ──────────────────── */
+  useEffect(() => {
+    // Try to load transcript segments if we have a jobId
+    if (jobId) {
+      fetch(`http://localhost:8002/transcription/${jobId}`)
+        .then((r) => r.json())
+        .then((data) => {
+          if (data.segments && data.segments.length > 0) {
+            const segs: TranscriptSegment[] = data.segments.map(
+              (s: any) => ({ time: `${s.start.toFixed(1)}`, text: s.text })
+            )
+            setTranscript(segs)
+            // Build initial steps from transcript segments
+            const initialSteps: GeneratedStep[] = data.segments.map(
+              (s: any, i: number) => ({
+                id: i + 1,
+                text: s.text,
+                start: s.start,
+                end: s.end,
+                speech: true,
+                vision: false,
+                uncertainty: null,
+              })
+            )
+            setSteps(initialSteps)
+            setGeneratedSteps(initialSteps)
+          }
+        })
+        .catch(() => setTranscript([]))
+    }
+  }, [jobId])
+
+  /* ── Show / hide transcript ─────────────────────────────────────── */
+  const toggleTranscript = () => setTranscriptVisible(!transcriptVisible)
+
+  /* ── Add a manual step ─────────────────────────────────────────── */
+  const addStep = () => {
+    const newStep: GeneratedStep = {
+      id: steps.length + generatedSteps.length + 1,
+      text: stepText || "New step",
+      start: 0,
+      end: 0,
+      speech: true,
+      vision: false,
+      uncertainty: null,
+    }
+    setSteps((prev) => [...prev, newStep])
+    setStepText("")
+  }
+
+  /* ── Add ingredient ─────────────────────────────────────────────── */
+  const addIngredient = () => {
+    setIngredients((prev) => [...prev, { id: prev.length + 1, name: "", quantity: "" }])
+  }
+
+  /* ── Generate recipe from backend ──────────────────────────────── */
+  const handleGenerateRecipe = async () => {
+    if (!jobId) {
+      setGenerationError("No job ID found. Please upload a video first.")
+      return
+    }
+    setIsGenerating(true)
+    setGenerationError(null)
+
+    try {
+      const response = await fetch(`http://localhost:8002/generate-recipe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          job_id: jobId,
+          // Send edited segments from UI (if any); otherwise backend uses stored transcript
+          segments: generateRecipe?.segments || null,
+          max_frames: 6,
+        }),
+      })
+
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || "Recipe generation failed")
+
+      setRecipeOverview({
+        title: data.recipe?.recipe_title || data.agent_notes || "Generated Recipe",
+        description: "",
+        totalSteps: data.recipe?.total_steps || 0,
+      })
+      setGeneratedSteps(data.recipe?.steps || [])
+
+      // Upgrade UI steps with evidence badges + uncertainties from the response
+      const enhancedSteps: GeneratedStep[] = (data.recipe?.steps || []).map(
+        (s: any, i: number) => {
+          // Find corresponding visual observation
+          const visualObs = data.visual_observations
+            ? Object.values(data.visual_observations)[i] || null
+            : null
+
+          let badge: EvidenceBadge = "uncertain"
+          if (s.speech && s.vision) badge = "speech+vision"
+          else if (s.speech && !s.vision) badge = "speech-only"
+          else if (!s.speech && s.vision) badge = "vision-only"
+          else badge = "uncertain"
+
+          let uncertainty = null
+          if (s.uncertainty) uncertainty = s.uncertainty
+          else if (visualObs?.uncertainties) uncertainty = visualObs.uncertainties
+          else if (!s.text.trim()) uncertainty = "No step text"
+
+          return {
+            id: s.id || i + 1,
+            text: s.text || "",
+            start: s.start || 0,
+            end: s.end || 0,
+            speech: !!s.speech,
+            vision: !!s.vision,
+            uncertainty,
+            // Add badge and visual info as metadata we'll display
+            _badge: badge,
+            _visualObs: visualObs,
+          }
+        }
+      )
+      setGeneratedSteps(enhancedSteps)
+    } catch (err) {
+      setGenerationError(
+        err instanceof Error ? err.message : "Recipe generation failed"
+      )
+      setGeneratedSteps([])
+    } finally {
+      setIsGenerating(false)
+    }
+  }
+
+  /* ── Regenerate recipe (after transcript edits) ──────────────────── */
+  const handleRegenerate = () => {
+    setGenerateRecipe({
+      jobId,
+      segments: generatedSteps.map((s) => ({
+        id: s.id,
+        text: s.text,
+        start: s.start,
+        end: s.end,
+        speech: s.speech,
+        vision: s.vision,
+      })),
+      title: recipeOverview?.title || defaultTitle,
+    })
+    setGeneratedSteps([])
+    setRecipeOverview(null)
+    setGenerationError(null)
+  }
+
+  /* ── Toggle evidence badge for a step (click to see details) ──── */
+  const toggleStepDetail = (stepId: number) => {
+    // Could expand/collapse visual details per step
+  }
+
+  /* ── Format evidence badge text ─────────────────────────────────── */
+  const badgeLabel = (badge: EvidenceBadge) => {
+    switch (badge) {
+      case "speech+vision":
+        return "Speech + Vision"
+      case "speech-only":
+        return "Speech only"
+      case "vision-only":
+        return "Vision only"
+      case "uncertain":
+        return "Uncertain"
+      default:
+        return "Unknown"
+    }
+  }
+
+  /* ── Render evidence badge component ─────────────────────────────── */
+  const EvidenceBadge = ({ badge }: { badge: EvidenceBadge }) => {
+    const labels = {
+      "speech+vision": "speech + vision",
+      "speech-only": "speech only",
+      "vision-only": "vision only",
+      uncertain: "uncertain",
+    }
+    const colors = {
+      "speech+vision": "bg-green-100 text-green-800",
+      "speech-only": "bg-blue-100 text-blue-800",
+      "vision-only": "bg-purple-100 text-purple-800",
+      uncertain: "bg-red-100 text-red-800",
+    }
+    return (
+      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs ${colors[badge]}`}>
+        {labels[badge]}
+      </span>
+    )
+  }
+
+  /* ── Render a single step with evidence badge ─────────────────────── */
+  const RenderStep = ({
+    step,
+    index,
+  }: {
+    step: GeneratedStep
+    index: number
+  }) => {
+    const badge = step._badge || "uncertain"
+    const visualObs = step._visualObs
+
+    return (
+      <div
+        key={step.id}
+        className="p-3 border rounded dark:border-gray-600 bg-gray-50 dark:bg-gray-800 mb-2"
+      >
+        <div className="flex items-start gap-3">
+          {/* Step number + badge */}
+          <div className="flex-1 min-w-0">
+            <p className="font-medium text-gray-900 dark:text-gray-100 truncate">
+              {step.text}
+            </p>
+            <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+              {step.uncertainty || "—"}
+            </p>
+          </div>
+
+          {/* Evidence badge */}
+          <EvidenceBadge badge={badge} />
+
+          {/* Visual observation link (if available) */}
+          {visualObs && visualObs.ingredients
+            ? (
+              <div className="ml-3 text-xs text-gray-600 dark:text-gray-400">
+                <button
+                  onClick={() => {
+                    // Seek video to this step's timestamp
+                    const seekSec = Math.round(step.start)
+                    // Scroll/video seek logic would go here
+                    console.log(`Seeking video to ${seekSec}s`)
+                  }}
+                  title="Seek to frame">
+                  👁️
+                </button>
+                {visualObs.ingredients}
+              </div>
+            )
+            : null}
+        </div>
+      </div>
+    )
+  }
+
+  /* ── Render recipe overview ─────────────────────────────────────── */
+  const RenderRecipeOverview = () => {
+    if (!recipeOverview) return null
+    return (
+      <div className="p-4 border rounded-lg dark:border-gray-700 mb-6">
+        <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-2">
+          {recipeOverview.title}
+        </h2>
+        <p className="text-gray-600 dark:text-gray-400">
+          {recipeOverview.description || "A structured recipe generated from your video."}
+        </p>
+        <p className="text-sm text-gray-500 dark:text-gray-400">
+          {recipeOverview.totalSteps} steps{' '}
+          {generatedSteps.length > 0
+            ? `${generatedSteps.filter((s) => s.speech || s.vision).length} with evidence`
+            : "no steps yet"}
+        </p>
+      </div>
+    )
+  }
+
+  /* ── Main return ───────────────────────────────────────────────── */
   return (
     <div className="flex flex-col min-h-screen bg-zinc-50 dark:bg-gray-900">
       <header className="border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
@@ -34,7 +349,7 @@ export default function AddRecipe() {
       <main className="flex-1 p-6">
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3 max-w-7xl mx-auto">
 
-          {/* Left side: Video player */}
+          {/* Left side: Video player + transcript */}
           <div className="space-y-6">
             <div>
               <h2 className="text-xl font-medium text-gray-900 dark:text-gray-100">
@@ -43,7 +358,7 @@ export default function AddRecipe() {
               <div className="border rounded-lg dark:border-gray-700 overflow-hidden h-64">
                 <img
                   className="w-full h-full object-cover"
-                  src="/next.svg"
+                  src={videoUrl || "/next.svg"}
                   alt="Recipe video"
                   width={640}
                   height={360}
@@ -85,7 +400,7 @@ export default function AddRecipe() {
 
             <div className="flex justify-end">
               <button
-                onClick={() => setTranscriptVisible(!transcriptVisible)}
+                onClick={toggleTranscript}
                 className="px-4 py-2 bg-black text-white rounded hover:bg-gray-800 dark:hover:bg-gray-200 text-sm"
               >
                 {transcriptVisible ? "Hide Transcript" : "Show Transcript"}
@@ -93,29 +408,53 @@ export default function AddRecipe() {
             </div>
           </div>
 
-          {/* Right side: Recipe details */}
+          {/* Right side: Recipe generation + details */}
           <div className="space-y-6">
 
-            {/* Title and Star (top left and top right) */}
-            <div className="p-4 border rounded-lg dark:border-gray-700">
-              <div className="flex justify-between items-center">
-                <input
-                  type="text"
-                  placeholder="Recipe title"
-                  className="w-full border rounded py-2 px-3 focus:outline-none focus:ring-2 focus:ring-black dark:bg-gray-700 dark:text-white"
-                />
-                <svg
-                  className="w-5 h-5 text-yellow-500"
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
+            {/* ── Generate Recipe Button ───────────────────────────── */}
+            {jobId ? (
+              <div>
+                <button
+                  onClick={handleGenerateRecipe}
+                  disabled={isGenerating}
+                  className="w-full px-4 py-3 rounded bg-amber-600 text-white text-sm font-medium transition hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <path d="M12 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2 2-1.9-2-2m5.66 2.33a.39.39 0 0 0 .12-.05L18.17 7.08a.39.39 0 0 0 .52-.24 3.99 3.99 0 0 0 .19-.81l-2.09-2.09a.39.39 0 0 0-.52-.36 5.969 5.969 0 0 0-1.66-.96l-3.11 1.45a.39.39 0 0 0-.06-.12L12 3.52l-4.17 2.17a.39.39 0 0 0-.06.12 5.964 5.964 0 0 0 .19.81l2.09 2.09a.39.39 0 0 0 .52.24 3.992 3.992 0 0 0 .52-.23l2.14-2.09Z"/>
-                </svg>
+                  {isGenerating
+                    ? "Generating recipe…"
+                    : "Generate Recipe"}
+                </button>
+                {generationError && (
+                  <p role="alert" className="mt-2 text-sm text-red-700">
+                    {generationError}
+                  </p>
+                )}
               </div>
-            </div>
+            ) : (
+              <p className="text-sm text-gray-500">Upload a video to generate a recipe.</p>
+            )}
 
-            {/* Steps and Ingredients section */}
+            {/* ── Recipe Overview (after generation) ───────────────── */}
+            {recipeOverview && (
+              <RenderRecipeOverview />
+            )}
+
+            {/* ── Generated Steps with Evidence Badges ───────────────── */}
+            {generatedSteps.length > 0 && (
+              <div>
+                <h2 className="text-sm font-medium text-gray-600 dark:text-gray-400 uppercase tracking-wider mb-3">
+                  Generated Recipe Steps
+                </h2>
+                <div className="space-y-3 max-h-80 overflow-y-auto">
+                  {generatedSteps.map((step, i) => (
+                    <RenderStep step={step} index={i} key={step.id} />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* ── Steps & Ingredients (manual edit) ─────────────────── */}
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+
               {/* Steps (70%) */}
               <div>
                 <h2 className="text-sm font-medium text-gray-600 dark:text-gray-400 uppercase tracking-wider mb-3">
@@ -134,12 +473,7 @@ export default function AddRecipe() {
                     </div>
                   ))}
                   <button
-                    onClick={() =>
-                      setSteps((prev) => [
-                        ...prev,
-                        { id: prev.length + 1, text: "New step" }
-                      ])
-                    }
+                    onClick={addStep}
                     className="text-xs text-gray-400 hover:underline"
                   >
                     Add step
@@ -183,12 +517,7 @@ export default function AddRecipe() {
                     </div>
                   ))}
                   <button
-                    onClick={() =>
-                      setIngredients((prev) => [
-                        ...prev,
-                        { id: prev.length + 1, name: "", quantity: "" }
-                      ])
-                    }
+                    onClick={addIngredient}
                     className="text-xs text-gray-400 hover:underline"
                   >
                     Add ingredient

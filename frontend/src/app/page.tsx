@@ -64,6 +64,7 @@ export default function Home() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const router = useRouter()
   const [uploading, setUploading] = useState(false)
+  const [showLogin, setShowLogin] = useState(false)
   const [uploadError, setUploadError] = useState("")
   const toggleFavorite = (id: number) => {
     setRecipes((current) =>
@@ -165,12 +166,72 @@ const handleRecipeUpload = async (file?: File) => {
         <a className="brand" href="/" aria-label="Andaaz-Se home">
           Andaaz - Se
         </a>
-        <button className="profile-button" type="button" aria-label="Profile">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="8" r="3.5" />
-            <path d="M4.5 20c.7-3.5 3.2-5.4 7.5-5.4s6.8 1.9 7.5 5.4" />
-          </svg>
-        </button>
+        <div className="flex items-center gap-2">
+              <button className="profile-button flex items-center gap-2 px-3 py-1 rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 text-sm font-medium" type="button" aria-label="Profile">
+                <svg className="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M20 21v2h-2c-.5.2-1 .2-1.5 0l-2-2c-.8-.8-1.1-1.9-1.1-3.1V5c0-.6.2-1.1.5-1.5s1-.2 1.5 0l2 2c.6.6 1.1 1.3 1.5 2.1zM5 17c-1.1 0-2-.9-2-2v-2c0-.7.2-1.3.5-1.8l2-2c.3-.3.8-.5 1.3-.5s1 .2 1.3.5l2 2c.3.3.5.8.5 1.3s-.2 1-.5 1.3L5 15c-.5.5-1.1 1.1-1.8 1.8zM 9 6l2 2 2-2L9 6zm3 0l2 2 2-2L12 6zm3 0l2 2 2-2L15 6z" />
+                </svg>
+                Profile
+              </button>
+              <div className="hidden sm:block sm:flex sm:flex-col sm:w-40 sm:mt-0 sm:ml-4">
+                <span className="sm:mt-0 sm:block sm:text-sm text-xs text-stone-500">Signed in as</span>
+              </div>
+            </div>
+            <div className="sm:relative sm:inline-block">
+              <div>
+                <button
+                  onClick={() => setShowLogin(!showLogin)}
+                  className="sm:block sm:inline-flex gap-2 px-3 py-1 rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 text-sm font-medium"
+                  type="button"
+                  aria-label="Sign in"
+                >
+                  <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 5.5c.83 0 1.5.67 1.5 1.5S6.33 9 5.5 9 4 8.33 4 7.5S5.67 5 6.5 5zm13.5 3c-.83 0-1.5.67-1.5 1.5s.67 1.5 1.5 1.5 1.5-.67 1.5-1.5-.67-1.5-1.5-1.5z" />
+                  </svg>
+                  Sign in
+                </button>
+              </div>
+              {/* Login/Signup modal */}
+              {showLogin && (
+                <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 min-h-screen flex items-center justify-center p-4">
+                  <div className="bg-white dark:bg-gray-800 rounded-lg p-6 w-full max-w-md transform scale-100">
+                    <h2 className="text-xl font-bold text-gray-900 dark:text-gray-100 mb-4">Sign in to Andaaz-Se</h2>
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-sm text-gray-700 dark:text-gray-300 mb-2">Email</label>
+                        <input
+                          type="email"
+                          placeholder="you@email.com"
+                          className="w-full px-3 py-2 border rounded dark:bg-gray-700 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm text-gray-700 dark:text-gray-300 mb-2">Password</label>
+                        <input
+                          type="password"
+                          placeholder="••••••••"
+                          className="w-full px-3 py-2 border rounded dark:bg-gray-700 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex justify-end space-x-3 mt-6">
+                      <button
+                        onClick={() => setShowLogin(false)}
+                        className="px-4 py-2 border rounded text-gray-600 dark:text-gray-400 hover:text-black dark:hover:text-gray-300"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        onClick={() => alert("Sign in clicked!")}
+                        className="px-4 py-2 rounded bg-amber-600 text-white font-medium"
+                      >
+                        Sign in
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
       </header>
 
       <section className="upload-section" aria-labelledby="upload-heading">
