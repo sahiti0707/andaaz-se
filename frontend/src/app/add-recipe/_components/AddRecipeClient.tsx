@@ -553,13 +553,15 @@ export default function AddRecipePage() {
               {!recipeData.recipe.summary && recipeData.agent_notes && <p className="recipe-description">{recipeData.agent_notes}</p>}
               <div className="recipe-meta-row">
                 <span className="meta-pill">Visual: {recipeData.visual_status || "unknown"}</span>
-                {recipeData.generation_path === "strands" ? (
-                  <span className="meta-pill strands-accepted">Strands: accepted</span>
-                ) : recipeData.strands_ran ? (
-                  <span className="meta-pill strands-rejected">Strands: rejected</span>
-                ) : (
-                  <span className="meta-pill strands-not-run">Strands: not run</span>
-                )}
+                <div className="recipe-source-badge">
+                  {recipeData.generation_path === "strands" ? (
+                    <span className="badge strands">Strands: accepted</span>
+                  ) : recipeData.strands_ran ? (
+                    <span className="badge fallback">Strands: rejected</span>
+                  ) : (
+                    <span className="badge fallback">Strands: not run</span>
+                  )}
+                </div>
                 {recipeData.recipe_s3_key && <span className="meta-pill">Saved to S3</span>}
               </div>
               {recipeData.visual_status && recipeData.visual_status !== "completed" && (
@@ -568,28 +570,34 @@ export default function AddRecipePage() {
             </div>
 
             <div className="recipe-details-grid">
-              <div>
-                <h4>Ingredients</h4>
-                {(() => {
-                  const fromList = Array.isArray(recipeData.ingredient_list) ? recipeData.ingredient_list : []
-                  const rawItems = (fromList.length ? fromList : (recipeData.recipe.steps || []).flatMap((s: any) => (s.ingredients || [])))
-                    .map((ing: any) => ({ name: typeof ing === "string" ? ing : ing?.name, quantity: typeof ing === "object" ? ing?.quantity : undefined }))
-                    .filter((x: any) => typeof x.name === "string" && x.name.trim().length > 0)
-                  // Deduplicate by lowercase name without splitting by commas (ingredients may contain commas)
-                  const seen = new Set<string>()
-                  const deduped = rawItems.filter((x: any) => {
-                    const k = x.name.toLowerCase().replace(/\s+/g, ' ').trim()
-                    if (seen.has(k)) return false
-                    seen.add(k)
-                    return true
-                  })
-                  return deduped.length ? (
-                    <ul className="generated-ingredients-list">
-                      {deduped.map((ing: any) => <li key={ing.name}>{ing.name}<span className="ingredient-qty"> — {ing.quantity || "Not specified"}</span></li>)}
-                    </ul>
-                  ) : <p className="timestamp-empty">No ingredients detected.</p>
-                })()}
+              {/* Components grid with grouped ingredients */}
+              <div className="components-grid">
+                {(recipeData.recipe.components || []).map((c: any, ci: number) => {
+                  const compSteps = c.steps || [];
+                  const compIngredients = compSteps.flatMap((s: any) => s.ingredients || []);
+                  const seenIng = new Set<string>();
+                  const uniqueIng = compSteps.flatMap((s: any) => s.ingredients || []).filter((ing: any) => {
+                    const k = ing.name.toLowerCase();
+                    if (seenIng.has(k)) return false;
+                    seenIng.add(k);
+                    return true;
+                  });
+                  return (
+                    <div key={ci} className="component-card">
+                      <h4>{c.name}</h4>
+                      <div className="component-ingredients">
+                        {uniqueIng.map((ing: any) => (
+                          <div className="component-ingredient" key={ing.name}>
+                            <span>{ing.name}</span>
+                            {ing.quantity && <span> — {ing.quantity}</span>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
+
               <div>
                 <h4>Cooking Instructions</h4>
                 <div className="recipe-steps">
