@@ -1,117 +1,133 @@
-# Andaaz Se: Turning Informal Cooking Videos into Reproducible Recipes
+# Andaaz Se
 
-## 1. The Problem
+Andaaz Se turns an informal cooking video into a structured, evidence-aware recipe draft.
 
-Many cooking demonstrations, especially informal videos shared online, rely on intuition rather than precise measurements or structured instructions. Creators may say things like “add a little,” “cook until it looks right,” or switch between languages while explaining a process. For beginners, translating these demonstrations into a recipe they can reliably follow is difficult.
+It combines:
+- **What the cook says** (Whisper transcription, timestamped)
+- **What the video shows** (frame extraction + Amazon Bedrock Nova Lite vision)
+- **Evidence reconciliation** (Strands agent + deterministic evidence classification)
 
-Existing recipe-generation approaches can miss important details because they rely heavily on either spoken instructions or visual information alone. A spoken ingredient may not be clearly visible, while an ingredient or technique visible in the video may never be explicitly mentioned.
+The goal is not just “AI recipe generation”, but a recipe that is traceable to transcript/video evidence and explicit about uncertainty.
 
-This creates a gap between watching someone cook and being able to reproduce the dish independently.
+## Current status (Milestone B backend wired)
 
-## 2. What We Built
+| Milestone | Status | Notes |
+|---|---|---|
+| A — Transcription | ✅ Wired (needs browser E2E confirmation) | Upload → S3 presigned URL → Whisper transcription → frontend polls and displays timestamped segments |
+| B — Intelligence | ✅ Backend wired | `POST /generate-recipe` uses live job transcript + extracted S3 video frames + Bedrock Nova Lite + Strands/Pydantic recipe generation |
+| C — Product UI | 🟡 Partial | Transcript UI exists; generated recipe/evidence/uncertainty UI still needs to be rendered in frontend |
 
-**Andaaz Se** converts informal cooking demonstration videos into structured, beginner-friendly recipes by combining speech and visual understanding.
+## What works now
 
-Users upload a cooking video, which is stored in Amazon S3. The system extracts timestamped speech segments while preserving multilingual and Hinglish expressions. Selected video frames are also analysed to identify visible ingredients, quantities, utensils, and cooking context.
+- **S3 upload** via FastAPI presigned URL (`POST /upload`) and browser direct PUT.
+- **Automatic transcription** via local Faster-Whisper (`POST /transcribe`) with job polling (`GET /transcription/{job_id}`).
+- **English transcript output**: Whisper runs with `task="translate"` (detected source language is returned as metadata). Restart backend to apply this change.
+- **Frontend transcript view**: timestamped segments, seek-on-click, editable segment text (original segments preserved in draft state).
+- **Recipe generation API (Milestone B)**: `POST /generate-recipe` builds a structured recipe from the live transcription job (not demo fixture), including evidence labels and uncertainty.
 
-A Strands-based agent orchestrates the workflow, retrieving both the transcript and visual observations and reconciling them to generate a structured recipe containing ingredients, quantities, and grouped, timestamped cooking steps.
+## API (backend)
 
-An important part of our approach is evidence awareness. Rather than treating every generated detail as certain, the system distinguishes between:
+- `POST /upload` — returns presigned S3 upload URL + `s3_key`
+- `POST /transcribe` — body `{ "s3_key": "videos/..." }`; transcribes S3 video audio and returns `job_id` + segments
+- `GET /transcription/{job_id}` — returns transcript status/segments/language/s3_key
+- `POST /generate-recipe` — body `{ "job_id": "...", "segments"?: [...], "max_frames"?: 6 }`
+  - uses live job transcript (or edited segments passed in)
+  - extracts representative frames from the S3 video
+  - analyzes frames with Amazon Bedrock Nova Lite
+  - returns validated structured recipe JSON with evidence/uncertainty + visual observations
 
-- **Speech and vision supported:** Both sources support the information.
-- **Speech only:** The spoken instructions support it, but the visuals do not confirm it.
-- **Vision only:** The information is visible in the video but is not explicitly stated in speech.
-- **Uncertain:** Available evidence is insufficient or conflicting.
+## Local run
 
-This helps prevent assumptions from being presented as confirmed facts and makes the generated instructions more transparent.
+### Backend
+```bash
+cd backend
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
 
-## 3. Demo Flow
+### Frontend
+```bash
+cd frontend
+npm install
+npm run dev -- --hostname 127.0.0.1 --port 3001
+```
 
-The complete workflow demonstrated in Andaaz Se is:
+Open `http://127.0.0.1:3001`.
 
-1. **Video Upload:** The user uploads a cooking demonstration through the frontend.
-2. **Storage and Transcription:** Amazon S3 stores the uploaded video, while Faster-Whisper generates timestamped speech segments.
-3. **Visual Understanding:** Amazon Bedrock Nova Lite analyses selected video frames and produces structured visual observations.
-4. **Agent Orchestration:** Strands Agents retrieves the transcript and visual observations, bringing both sources together to construct recipe information.
-5. **Recipe Generation:** A structured recipe appears with ingredients, quantities, grouped cooking instructions, timestamps, and evidence classifications. The processing artifacts and final recipe are also persisted in S3.
+## Notes / caveats
 
-## 4. Where AWS Fits
+- Transcription and recipe jobs are stored **in-memory** (lost on backend restart).
+- `/transcribe` is currently synchronous (can take a while on CPU).
+- Bedrock/S3 calls require valid AWS credentials and region/model access.
+- Visual evidence is best-effort: if frame analysis fails, recipe generation still returns with uncertainty.
+- This is a hackathon prototype; the core differentiator is evidence-grounded, uncertainty-preserving recipe reconstruction.
+# Andaaz Se - Project Overview (Updated)
 
-AWS forms the core infrastructure and intelligence layer of Andaaz Se. Rather than using AWS merely to host uploaded videos, the project uses AWS services for persistent storage, multimodal visual analysis, and agent-driven processing.
+## Project
+**Andaaz Se** converts informal cooking videos into structured, evidence-aware recipe drafts.
 
-The architecture is designed around a workflow in which different components contribute distinct types of evidence before the final recipe is generated.
+Core idea: reconcile **speech evidence** (transcript) with **visual evidence** (video frames) and preserve uncertainty instead of guessing.
 
-### Amazon S3 — Video and Processing Artifact Storage
+## Current architecture (implemented/prototyped)
 
-Amazon S3 acts as the central storage layer for the application.
+```text
+User -> Next.js frontend
+  -> FastAPI /upload (presigned URL)
+  -> Browser uploads video directly to S3
+  -> FastAPI /transcribe (downloads from S3, ffmpeg audio extract, Faster-Whisper)
+  -> Frontend polls /transcription/{job_id} and shows timestamped transcript
 
-- Uploaded cooking videos are stored in an S3 bucket using presigned upload URLs, allowing the frontend to upload directly to S3 without routing the entire video through the backend.
-- Each processing job has its own storage location.
-- The system stores intermediate and final outputs, including `transcript.json`, `visual_observations.json`, and `recipe.json`.
-- These stored artifacts preserve the results of individual processing stages and make the generated recipe traceable to its underlying inputs.
+  -> FastAPI /generate-recipe (Milestone B)
+       -> load live transcript for job (or edited segments)
+       -> download same S3 video
+       -> extract representative frames (ffmpeg)
+       -> analyze frames with Amazon Bedrock Nova Lite
+       -> generate structured recipe steps with evidence + uncertainty
+       -> return validated Pydantic JSON
+```
 
-This separates video storage from application processing and provides persistent storage for the outputs generated throughout the workflow.
+## AWS / tech used
 
-### Amazon Bedrock with Nova Lite — Visual Understanding
+- **Amazon S3**: video storage (presigned upload + backend download)
+- **Amazon Bedrock Nova Lite**: frame-level visual cooking observations
+- **Strands Agents + Pydantic**: recipe structuring / evidence-aware output schema
+- **Faster-Whisper (local)**: speech-to-text transcription (English translation via `task="translate"`)
+- **FastAPI + Next.js**: backend API and frontend UI
 
-Amazon Bedrock provides the model inference layer for analysing cooking video frames.
+## Milestone status
 
-Using the Nova Lite model, the application examines selected frames from the uploaded video and produces visual observations, such as:
+### Milestone A — Transcription (mostly done)
+- [x] S3 upload
+- [x] Whisper transcription endpoint + job polling endpoint
+- [x] Frontend displays timestamped transcript segments
+- [x] Segment click seeks video
+- [x] Transcript segments editable in UI (original copy preserved in state/draft)
+- [ ] Browser E2E verification on a fresh run (recommended)
 
-- Ingredients visible in the frame.
-- Approximate quantities or proportions when visually inferable.
-- Cooking vessels and utensils.
-- Observable cooking actions.
+### Milestone B — Intelligence (backend wired)
+- [x] `POST /generate-recipe` endpoint added
+- [x] Uses live transcription job transcript (no demo fixture for live job)
+- [x] Accepts edited segments from frontend (optional)
+- [x] Extracts representative frames from uploaded S3 video
+- [x] Sends frames to Bedrock Nova Lite for visual observations
+- [x] Produces structured recipe JSON with evidence classification + uncertainty
+- [x] Best-effort fallback when visual analysis fails (returns recipe with uncertainty)
 
-These observations complement the transcript. For example, when speech mentions adding an ingredient, visual observations can help confirm whether that ingredient is visible in the corresponding frame.
+### Milestone C — Product UI (next)
+- [ ] "Generate recipe" button in frontend
+- [ ] Render recipe overview / ingredients / steps
+- [ ] Show evidence badges (speech+vision / speech-only / visual-only / uncertain)
+- [ ] Show visual observations and missing/uncertain fields clearly
+- [ ] Regenerate from edited transcript
 
-The observations are retained as structured data rather than being treated as an untraceable description of the entire video.
+## Evidence model (core differentiator)
 
-### Strands Agents — Multimodal Orchestration and Reasoning
+Each step carries evidence metadata:
+- `speech`: transcript supports the step
+- `vision`: visual observation supports the step
+- `classification`: `speech_supported | speech_only | vision_only | uncertain`
+- `uncertainty`: explicit note when evidence is missing/conflicting
 
-Strands Agents provides the orchestration layer that brings together the transcript and visual observations.
+This is intentional: the system should not invent missing quantities/details to look complete.
 
-The agent invokes tools to retrieve timestamped transcript segments and visual observations. It uses this combined evidence to construct recipe steps, associating ingredients with components, preserving chronological order, and classifying evidence as speech-only, vision-only, speech_supported, or uncertain.
+---
 
-This is particularly useful when spoken instructions and visual observations do not perfectly align. The system can retain uncertainty rather than automatically presenting every detail as fact.
-
-### Bedrock and Strands Integration — From Evidence to Recipe
-
-The integration of Strands Agents with Amazon Bedrock Nova Lite connects model-powered reasoning with the application’s processing tools.
-
-The overall workflow is:
-
-- Amazon S3 provides uploaded video storage and persistent artifact storage.
-- The transcription component supplies timestamped speech.
-- Bedrock Nova Lite supplies visual observations.
-- Strands Agents orchestrates retrieval and reconciliation of both information sources.
-- The resulting structured recipe is saved back to S3 and presented through the frontend.
-
-This division of responsibilities makes AWS an active part of the application’s intelligence and processing architecture, rather than simply a storage destination.
-
-### Why This Architecture Matters
-
-The key architectural decision is to keep speech recognition, visual observation, and recipe generation as distinct but connected stages.
-
-This makes the system easier to extend. For example, transcription could be migrated to Amazon Transcribe when permissions are available, visual analysis could be expanded to cover more frames, and job-state management could be moved to a persistent service.
-
-Ultimately, AWS enables Andaaz Se to move from an uploaded cooking video to a stored, visually informed, evidence-aware recipe through a coordinated processing pipeline.
-
-## 5. Limitations and Current Scope
-
-We believe in being transparent about the current implementation:
-
-- **Speech Transcription:** Amazon Transcribe access was restricted by an AWS Organizations Service Control Policy (SCP). We therefore use Faster-Whisper locally for transcription. The resulting transcript is integrated into the AWS-backed processing workflow.
-- **Job Persistence:** Job status is currently maintained in backend memory. Consequently, active job state can be lost if the backend restarts. Generated processing artifacts are separately persisted in S3.
-- **Visual Coverage:** Bedrock analyses selected frames rather than continuously understanding every frame of the video. Visual observations therefore represent sampled evidence, not exhaustive video interpretation.
-- **Quantity Estimation:** Quantities that cannot be established from speech or visual evidence are treated as uncertain rather than presented as exact measurements.
-
-These are current implementation constraints and areas for further development.
-
-## 6. Conclusion
-
-Andaaz Se aims to make informal cooking knowledge more accessible and reproducible. By combining speech transcription, visual understanding, and evidence-aware agent orchestration, it goes beyond simply generating a recipe from a video: it connects cooking instructions to the evidence available in the original demonstration.
-
-Through Amazon S3, Amazon Bedrock, and Strands Agents, the project demonstrates how cloud infrastructure and multimodal AI can work together to transform unstructured real-world content into useful, structured information.
-
-Our goal is simple: to help beginners move from watching someone cook to confidently understanding and recreating the dish themselves.
