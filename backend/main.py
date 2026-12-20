@@ -4,6 +4,7 @@ import boto3
 import os
 import time
 import json
+import re
 import uuid
 import subprocess
 
@@ -125,6 +126,25 @@ def get_video_duration_seconds(video_path: str) -> float:
         return float(proc.stdout.strip())
     except Exception:
         return 0.0
+
+
+def persist_json_to_s3(job_id: str, filename: str, payload: dict) -> str:
+    """Upload a JSON dict to S3 under jobs/{job_id}/{filename} and return the key.
+
+    Returns None if the upload fails (no exception raised to caller).
+    """
+    key = f"jobs/{job_id}/{filename}"
+    try:
+        s3.put_object(
+            Bucket=S3_BUCKET,
+            Key=key,
+            Body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            ContentType="application/json",
+        )
+        return key
+    except Exception as e:
+        print(f"[s3] failed to persist {key}: {e}")
+        return None
 
 
 def select_frame_timestamps(segments: list, duration: float, max_frames: int = 6) -> list[float]:
@@ -263,12 +283,22 @@ def start_transcribe(request: TranscribeRequest):
         
         # Create job ID and store results
         job_id = str(uuid.uuid4())
+
+        # Persist transcript artifact to S3 first; only store the confirmed key
+        transcript_s3_key = persist_json_to_s3(job_id, "transcript.json", {
+            "status": "completed",
+            "language": result["language"],
+            "duration": result.get("duration", 0.0),
+            "segments": result["segments"],
+        })
+
         transcription_jobs[job_id] = {
             "status": "completed",
             "segments": result["segments"],
             "language": result["language"],
             "s3_key": request.s3_key,
-            "duration": result.get("duration", 0.0)
+            "duration": result.get("duration", 0.0),
+            "transcript_s3_key": transcript_s3_key,
         }
         
         # Clean up local files
@@ -282,7 +312,8 @@ def start_transcribe(request: TranscribeRequest):
             "status": "completed",
             "segments": transcription_jobs[job_id]["segments"],
             "language": transcription_jobs[job_id]["language"],
-            "s3_key": request.s3_key
+            "s3_key": request.s3_key,
+            "transcript_s3_key": transcript_s3_key,
         }
         
     except HTTPException:
@@ -308,7 +339,8 @@ def get_transcription(job_id: str):
         "status": job["status"],
         "segments": job["segments"],
         "language": job["language"],
-        "s3_key": job.get("s3_key")
+        "s3_key": job.get("s3_key"),
+        "transcript_s3_key": job.get("transcript_s3_key")
     }
 
 
@@ -386,6 +418,15 @@ def generate_recipe(request: GenerateRecipeRequest):
                 try: os.remove(video_path)
                 except: pass
 
+    # Persist visual observations artifact to S3; only store confirmed key
+    visual_observations_s3_key = persist_json_to_s3(request.job_id, "visual_observations.json", {
+        "status": visual_data.get("status", "completed"),
+        "error": visual_data.get("error"),
+        "frame_timestamps": visual_data.get("frame_timestamps", []),
+        "observations": observations,
+        "s3_key": s3_key,
+    })
+
     observations = visual_data.get("observations", {})
 
     # Build structured recipe using live transcript + visual observations
@@ -397,46 +438,94 @@ def generate_recipe(request: GenerateRecipeRequest):
     # Prepare normalized transcript for agent/step generation
     agent_segments = [{"start": s["start"], "end": s["end"], "text": s["text"], "action_type": "unknown"} for s in norm_segments]
     set_live_context(agent_segments, observations)
+    # Initialize generation status variables
+    strands_ran = False
+    strands_output_accepted = False
+    generation_path = "deterministic_fallback"
+    fallback_reason = None
+
     try:
         # Deterministic evidence-aware step generation (uses live observations)
         raw_steps = generate_recipe_steps(
-            [{"timestamp": s["start"], "text": s["text"], "action_type": "unknown"} for s in norm_segments],
+            [{"timestamp": s["start"], "end": s["end"], "text": s["text"], "action_type": "unknown"} for s in norm_segments],
             observations
         )
         validated_steps = validate_recipe_steps(raw_steps)
 
-        # Optionally enrich/compose title via Strands agent (best-effort, no fixture)
-        recipe_title = "Generated Recipe"
-        agent_notes = None
+        # Primary: Strands agent orchestrates transcript+visual evidence reconciliation (live job context)
+        llm_recipe = None
         try:
-            from app.recipe_agent import create_recipe_agent
+            from app.recipe_agent import create_recipe_agent, _normalize_strands_recipe, _semantic_accept_recipe
             agent = create_recipe_agent()
             prompt = (
-                "Use get_transcript_segments to read the live transcript. "
-                "Then propose a short dish title (2-5 words) and a one-sentence summary. "
-                "Do not invent ingredients or quantities. Return JSON with keys title, summary."
+                "Use get_transcript_segments and get_visual_observations once. "
+                "Return ONLY compact JSON with keys: title,summary,components,ingredients,steps. "
+                "Max 3 components, max 8 steps. No markdown, no extra text. "
+                "Each step has timestamp,end_timestamp,component,instruction,action,ingredients[{name,quantity}],"
+                "evidence,confidence,uncertainty,evidence_note. "
+                "Use evidence only. Unknown quantity => Not specified. "
+                "Group related actions into cookable stages, not transcript lines. "
+                "Write specific, differentiated instructions (not generic repeats). "
+                "Assign each step to the correct component. Do not repeat transcript."
             )
             agent_result = agent(prompt)
             agent_text = str(agent_result)
-            # Try to parse JSON from agent output
+            strands_ran = True
+            # extract JSON object (best-effort, no fabrication)
             m = re.search(r"\{[\s\S]*\}", agent_text)
             if m:
-                obj = json.loads(m.group(0))
-                if isinstance(obj.get("title"), str) and obj["title"].strip():
-                    recipe_title = obj["title"].strip()[:60]
-                if isinstance(obj.get("summary"), str):
-                    agent_notes = obj["summary"].strip()
+                candidate = m.group(0)
+                try:
+                    raw_strands_recipe = json.loads(candidate)
+                except Exception:
+                    last = candidate.rfind("}")
+                    if last != -1:
+                        raw_strands_recipe = json.loads(candidate[:last+1])
+                    else:
+                        raise
+                if isinstance(raw_strands_recipe, dict):
+                    normalized_strands_recipe = _normalize_strands_recipe(raw_strands_recipe, norm_segments, observations)
+                    ok, reason = _semantic_accept_recipe(normalized_strands_recipe, norm_segments, observations)
+                    print(f"[strands] normalized job_id={request.job_id} accepted={ok} reason={reason}")
+                    if ok:
+                        llm_recipe = normalized_strands_recipe
+                        strands_output_accepted = True
+                        generation_path = "strands"
+                        agent_notes = (llm_recipe.get("summary") if isinstance(llm_recipe.get("summary"), str) else None) or agent_notes
+                    else:
+                        fallback_reason = f"Strands output failed semantic validation: {reason}"
+                        agent_notes = fallback_reason
             else:
-                agent_notes = agent_text[:300]
+                fallback_reason = "Strands output contained no JSON object"
+                agent_notes = fallback_reason
         except Exception as e:
-            agent_notes = f"Agent summary unavailable: {str(e)}"
+            print(f"[strands] failed job_id={request.job_id} err={e}")
+            fallback_reason = f"Strands orchestration unavailable: {str(e)}"
+            agent_notes = fallback_reason
 
-        recipe = StructuredRecipe(
-            recipe_title=recipe_title,
-            language="English",
-            steps=validated_steps,
-            total_steps=len(validated_steps),
-        )
+        # Build recipe from Strands output if accepted, otherwise use deterministic steps
+        if strands_output_accepted and llm_recipe and isinstance(llm_recipe.get("steps"), list):
+            recipe = StructuredRecipe(
+                recipe_title=llm_recipe.get("title", "Generated Recipe"),
+                language=llm_recipe.get("language", "English"),
+                steps=llm_recipe["steps"],
+                total_steps=len(llm_recipe["steps"]),
+                components=llm_recipe.get("components", []),
+                ingredients=llm_recipe.get("ingredients", []),
+                missing_information=llm_recipe.get("missing_information", []),
+            )
+        else:
+            recipe = StructuredRecipe(
+                recipe_title=llm_recipe.get("title", "Generated Recipe") if llm_recipe else "Generated Recipe",
+                language="English",
+                steps=validated_steps,
+                total_steps=len(validated_steps),
+                components=llm_recipe.get("components", [{"name": "Main preparation", "ingredients": [], "steps": []}]) if llm_recipe else [{"name": "Main preparation", "ingredients": [], "steps": []}],
+                ingredients=llm_recipe.get("ingredients", []) if llm_recipe else [],
+                missing_information=llm_recipe.get("missing_information", []) if llm_recipe else [],
+            )
+
+        agent_notes = (agent_notes or "").strip() or None
 
         # Attach visual evidence per step for frontend display
         step_visuals = []
@@ -449,10 +538,33 @@ def generate_recipe(request: GenerateRecipeRequest):
                 "visual_observation": observations.get(closest) if closest is not None else None
             })
 
+        # Persist recipe artifact to S3; only store confirmed key
+        recipe_s3_key = persist_json_to_s3(request.job_id, "recipe.json", {
+            "job_id": request.job_id,
+            "status": "completed",
+            "transcript_s3_key": transcription_jobs.get(request.job_id, {}).get("transcript_s3_key"),
+            "visual_observations_s3_key": visual_observations_s3_key,
+            "transcript_segments": norm_segments,
+            "visual_observations": observations,
+            "step_visual_evidence": step_visuals,
+            "recipe": recipe.model_dump(),
+            "ingredient_list": [],
+            "agent_notes": agent_notes,
+            "visual_status": visual_data.get("status", "completed"),
+            "visual_error": visual_data.get("error"),
+            "strands_ran": strands_ran,
+            "strands_output_accepted": strands_output_accepted,
+            "generation_path": generation_path,
+            "fallback_reason": fallback_reason,
+        })
+
         return {
             "job_id": request.job_id,
             "status": "completed",
             "s3_key": s3_key,
+            "transcript_s3_key": transcription_jobs.get(request.job_id, {}).get("transcript_s3_key"),
+            "visual_observations_s3_key": visual_observations_s3_key,
+            "recipe_s3_key": recipe_s3_key,
             "transcript_segments": norm_segments,
             "visual_observations": observations,
             "step_visual_evidence": step_visuals,
@@ -460,6 +572,10 @@ def generate_recipe(request: GenerateRecipeRequest):
             "agent_notes": agent_notes,
             "visual_status": visual_data.get("status", "completed"),
             "visual_error": visual_data.get("error"),
+            "strands_ran": strands_ran,
+            "strands_output_accepted": strands_output_accepted,
+            "generation_path": generation_path,
+            "fallback_reason": fallback_reason,
         }
     finally:
         clear_live_context()

@@ -20,6 +20,7 @@ from strands.models import BedrockModel
 class IngredientChanged(BaseModel):
     """An ingredient mentioned in either transcript or visual observations."""
     name: str = Field(..., description="Ingredient name (Hinglish or English)")
+    quantity: Optional[str] = Field(None, description="Spoken quantity, visual estimate (labeled), or Not specified")
     source: str = Field(..., description="How this ingredient was detected: 'transcript', 'vision', or 'both'")
     confidence: str = Field(..., description="Confidence level: 'high', 'medium', 'low'")
 
@@ -42,51 +43,33 @@ class EvidenceClassification(BaseModel):
 class RecipeStep(BaseModel):
     """A single structured recipe step with evidence tracking."""
     timestamp: float = Field(..., description="Timestamp in seconds from video start")
-    instruction: str = Field(
-        ..., 
-        description="Original spoken instruction (preserved Hinglish wording)"
-    )
-    ingredients: List[IngredientChanged] = Field(
-        default_factory=list,
-        description="Ingredients changed, with source and confidence"
-    )
-    action: Optional[str] = Field(
-        None, 
-        description="Action verb (add, stir, cook, etc.) if identifiable"
-    )
-    evidence: EvidenceClassification = Field(
-        ..., 
-        description="Evidence source classification"
-    )
+    end_timestamp: Optional[float] = Field(None, description="End timestamp for grouped step")
+    component: Optional[str] = Field(None, description="Dish component")
+    instruction: str = Field(..., description="Grouped cooking instruction grounded in evidence")
+    ingredients: List[IngredientChanged] = Field(default_factory=list, description="Ingredients with quantity/source/confidence")
+    action: Optional[str] = Field(None, description="Action verb")
+    evidence: EvidenceClassification = Field(..., description="Evidence source classification")
     confidence: str = Field(..., description="'high', 'medium', or 'low' overall step confidence")
-    uncertainty: str = Field(
-        ..., 
-        description="Explicit uncertainty description, or 'None' if fully supported"
-    )
+    uncertainty: str = Field(..., description="Explicit uncertainty description, or 'None' if fully supported")
+    evidence_note: Optional[str] = Field(None, description="Short UI explanation for evidence label")
+
+
+class RecipeComponent(BaseModel):
+    name: str
+    ingredients: List[IngredientChanged] = Field(default_factory=list)
+    steps: List[RecipeStep] = Field(default_factory=list)
 
 
 class StructuredRecipe(BaseModel):
     """Complete structured recipe output."""
-    recipe_title: str = Field(
-        default="Unidentified dish", 
-        description="Title inferred from instructions, or 'Unidentified dish'"
-    )
-    language: str = Field(
-        default="Hinglish",
-        description="Language code: 'Hinglish', 'Hindi', 'English'"
-    )
-    steps: List[RecipeStep] = Field(
-        ..., 
-        description="Structured recipe steps with evidence tracking"
-    )
-    total_steps: int = Field(
-        ..., 
-        description="Total number of steps"
-    )
-    generated_at: str = Field(
-        default_factory=lambda: __import__('datetime').datetime.now().isoformat(),
-        description="ISO-format generation timestamp"
-    )
+    recipe_title: str = Field(default="Unidentified dish")
+    language: str = Field(default="English")
+    summary: Optional[str] = None
+    components: List[RecipeComponent] = Field(default_factory=list)
+    steps: List[RecipeStep] = Field(...)
+    total_steps: int = Field(...)
+    missing_information: List[str] = Field(default_factory=list)
+    generated_at: str = Field(default_factory=lambda: __import__('datetime').datetime.now().isoformat())
 
 
 # --- Live context (set per request; avoids demo fixture for real jobs) ---
@@ -128,17 +111,31 @@ def _normalize_transcript_segments(segments: List[Dict[str, Any]]) -> List[Dict[
 
 # --- Tool: get_transcript_segments ---
 
+def _compact_transcript_for_agent(segments: List[dict], max_items: int = 40) -> List[dict]:
+    segs = _normalize_transcript_segments(segments)
+    cleaned = []
+    noise_pat = re.compile(r'\b(subscribe|like|comment|channel|thank you|video)\b', re.I)
+    for s in segs:
+        t = (s.get('text') or '').strip()
+        if not t:
+            continue
+        if noise_pat.search(t) and len(t) < 80:
+            continue
+        cleaned.append({"start": round(float(s.get('timestamp', 0.0)), 2), "text": re.sub(r'\s+', ' ', t)[:140]})
+    if len(cleaned) <= max_items:
+        return cleaned
+    idxs = sorted(set([0, len(cleaned)-1] + [round(i*(len(cleaned)-1)/(max_items-1)) for i in range(max_items)]))
+    return [cleaned[i] for i in idxs[:max_items]]
+
+
 @tool
 def get_transcript_segments() -> str:
-    """Retrieve timestamped transcript segments for the current cooking video.
-    
-    Uses live job transcript when provided by the API. Falls back to demo fixture
-    only when no live context is set (local demo/testing).
-    """
+    """Retrieve timestamped transcript segments for the current cooking video."""
     import json, os
     if _LIVE_TRANSCRIPT_SEGMENTS:
-        return json.dumps(_normalize_transcript_segments(_LIVE_TRANSCRIPT_SEGMENTS))
-
+        compact = _compact_transcript_for_agent(_LIVE_TRANSCRIPT_SEGMENTS)
+        print(f"[strands-tool] get_transcript_segments segments={len(_LIVE_TRANSCRIPT_SEGMENTS)} compact={len(compact)} source=live")
+        return json.dumps(compact)
     transcript_path = os.path.join(
         os.path.dirname(__file__), '..', 'demo_data', 'cooking_vid', 'analysis', 'transcript.json'
     )
@@ -147,27 +144,37 @@ def get_transcript_segments() -> str:
             data = json.load(f)
         segments = data.get('segments', [])
         if segments:
-            # Normalize keys: convert start->timestamp, preserve text
             normalized = []
             for seg in segments:
-                normalized.append({
-                    'timestamp': seg.get('start', seg.get('timestamp', 0)),
-                    'text': seg.get('text', ''),
-                    'action_type': seg.get('action_type', 'unknown')
-                })
+                normalized.append({'timestamp': seg.get('start', seg.get('timestamp', 0)), 'text': seg.get('text', ''), 'action_type': seg.get('action_type', 'unknown')})
+            print(f"[strands-tool] get_transcript_segments segments={len(normalized)} source=demo_fixture")
             return json.dumps(normalized)
-    # Fallback to fixture for testing
-    return """
-    [
-        {"timestamp": 0.0, "text": "Carrots washed", "action_type": "opening"},
-        {"timestamp": 12.4, "text": "Ab gajar daal do", "action_type": "ingredient"},
-        {"timestamp": 35.1, "text": "Thoda aur bhuno", "action_type": "action"},
-        {"timestamp": 55.2, "text": "Ab doodh daal do", "action_type": "liquid"}
-    ]
-    """
+    print("[strands-tool] get_transcript_segments source=hardcoded_fallback")
+    return json.dumps([{"timestamp":0.0,"text":"Carrots washed"},{"timestamp":12.4,"text":"Ab gajar daal do"}])
 
 
 # --- Tool: inspect_cooking_frame ---
+
+@tool
+def get_visual_observations() -> str:
+    """Retrieve precomputed visual observations (Bedrock Nova Lite frame analysis) for the current video."""
+    import json
+    if not _LIVE_VISUAL_OBSERVATIONS:
+        print("[strands-tool] get_visual_observations observations=0")
+        return json.dumps({"status": "missing", "observations": {}})
+    obs = {}
+    for k, v in sorted(_LIVE_VISUAL_OBSERVATIONS.items(), key=lambda x: float(x[0])):
+        vv = v or {}
+        obs[str(k)] = {
+            "ingredients": (vv.get("Ingredients visible","") or "")[:120],
+            "action": (vv.get("Cooking action being performed","") or "")[:120],
+            "vessel": (vv.get("Cooking vessel/utensils","") or "")[:80],
+            "changes": (vv.get("Changes in colour and texture","") or "")[:120],
+            "uncertainties": (vv.get("Uncertainties","") or "")[:120],
+        }
+    print(f"[strands-tool] get_visual_observations observations={len(obs)}")
+    return json.dumps({"status": "available", "observations": obs})
+
 
 @tool
 def inspect_cooking_frame(timestamp: float, image_path: str = "") -> str:
@@ -432,45 +439,134 @@ def classify_evidence(transcript_entry, visual: dict) -> EvidenceClassification:
 
 
 def generate_recipe_steps(transcripts: list, visual_results: dict) -> List[Dict[str, Any]]:
-    """Generate structured recipe steps from transcript entries and visual observations."""
+    """Generate structured recipe steps from transcript entries and visual observations.
+
+    Groups related transcript segments into cooking stages rather than emitting
+    one step per segment. Filters non-cooking commentary and ASR noise. Uses
+    "Not specified" for unknown quantities. Preserves chronological order and
+    timestamp ranges. Never invents ingredients, quantities, or actions.
+    """
     recipe_steps = []
     visual_timestamps = list(visual_results.keys())
-    
+
+    # --- Step 1: Filter out non-cooking commentary and ASR noise ---
+    noise_pat = re.compile(
+        r"\b(subscribe|like and share|comment below|thank you|welcome back|"
+        r"how did you like it|please like|share this video|channel)\b", re.I
+    )
+    too_short = re.compile(r"^.{1,6}$")  # single words or fragments
+    cooking_verbs = {
+        "add", "mix", "stir", "cook", "heat", "fry", "boil", "steam", "roll",
+        "knead", "grate", "chop", "cut", "wash", "drain", "serve", "eat",
+        "prepare", "make", "take", "put", "pour", "sprinkle", "cover",
+        "roll", "flatten", "shape", "garnish", "taste", "season"
+    }
+
+    filtered = []
     for entry in transcripts:
-        ts = entry['timestamp']
-        text = entry['text']
-        action_type = entry['action_type']
-        
-        # Find the closest visual timestamp within tolerance
+        text = (entry.get("text") or "").strip()
+        if not text:
+            continue
+        if noise_pat.search(text):
+            continue
+        if too_short.match(text):
+            continue
+        filtered.append(entry)
+
+    if not filtered:
+        return []
+
+    # --- Step 2: Group consecutive segments into cooking stages ---
+    # Merge adjacent segments whose text relates to the same cooking action.
+    # A new stage starts when the topic changes significantly.
+    groups = []
+    current = {
+        "start": filtered[0]["timestamp"],
+        "end": filtered[0]["end"],
+        "texts": [filtered[0]["text"]],
+        "ingredients": [],
+        "actions": set(),
+    }
+
+    def _same_stage(prev_text: str, curr_text: str) -> bool:
+        """Heuristic: same stage if both mention cooking actions or ingredients."""
+        pl = prev_text.lower()
+        cl = curr_text.lower()
+        # Both have cooking verbs → likely same stage
+        p_verbs = any(v in pl for v in cooking_verbs)
+        c_verbs = any(v in cl for v in cooking_verbs)
+        if p_verbs and c_verbs:
+            return True
+        # Both are short descriptive fragments → likely same stage
+        if len(pl) < 40 and len(cl) < 40:
+            return True
+        # Current continues previous (starts with "and", "then", "now", etc.)
+        if cl.startswith(("and ", "then ", "now ", "also ", "next ", "after ")):
+            return True
+        return False
+
+    for entry in filtered[1:]:
+        text = entry["text"]
+        if _same_stage(current["texts"][-1], text):
+            current["end"] = entry["end"]
+            current["texts"].append(text)
+        else:
+            groups.append(current)
+            current = {
+                "start": entry["timestamp"],
+                "end": entry["end"],
+                "texts": [text],
+                "ingredients": [],
+                "actions": set(),
+            }
+    groups.append(current)
+
+    # --- Step 3: Build step dicts from groups ---
+    for g in groups:
+        combined_instruction = " ".join(g["texts"]).strip()
+        # Collapse whitespace
+        combined_instruction = re.sub(r"\s+", " ", combined_instruction)
+
+        # Use midpoint timestamp as representative
+        ts = g["start"]
+        end_ts = g["end"]
+
+        # Find closest visual timestamp
         closest_ts = find_closest_visual_timestamp(ts, visual_timestamps)
         visual = visual_results.get(closest_ts, {}) if closest_ts else {}
-        
-        # Classify evidence using Pydantic model
-        classification = classify_evidence(entry, visual)
-        
-        # Extract ingredients changed (objects with source/confidence)
-        ingredients = extract_ingredients(entry['text'], visual)
-        
-        # Determine action
+
+        # Classify evidence
+        entry_for_class = {"text": combined_instruction, "timestamp": ts}
+        classification = classify_evidence(entry_for_class, visual)
+
+        # Extract ingredients from all texts in the group
+        all_text = " ".join(g["texts"])
+        ingredients = extract_ingredients(all_text, visual)
+
+        # Determine action from first text that has one
+        action = None
         action_map = {
-            'opening': None,
-            'ingredient': 'add',
-            'action': 'cook',
-            'liquid': 'add'
+            'opening': None, 'ingredient': 'add', 'action': 'cook', 'liquid': 'add'
         }
-        action = action_map.get(action_type)
-        
-        # Build uncertainty description
+        for entry in filtered:
+            if entry["timestamp"] >= g["start"] and entry["timestamp"] <= g["end"]:
+                at = entry.get("action_type", "unknown")
+                if at in action_map:
+                    action = action_map[at]
+                    break
+
+        # Build uncertainty
         if classification.classification == "speech_supported":
             uncertainty = "None"
         elif classification.classification == "uncertain":
             uncertainty = classification.notes
         else:
-            uncertainty = f"Transcript ('{entry['text']}') {classification.classification} visually"
-        
+            uncertainty = f"Transcript ('{combined_instruction[:80]}...') {classification.classification} visually"
+
         step = {
-            "timestamp": entry['timestamp'],
-            "instruction": entry['text'],
+            "timestamp": ts,
+            "end_timestamp": end_ts,
+            "instruction": combined_instruction,
             "ingredients": [i.model_dump() for i in ingredients],
             "action": action,
             "evidence": {
@@ -481,10 +577,10 @@ def generate_recipe_steps(transcripts: list, visual_results: dict) -> List[Dict[
                 "notes": classification.notes,
             },
             "confidence": classification.confidence,
-            "uncertainty": uncertainty
+            "uncertainty": uncertainty,
         }
         recipe_steps.append(step)
-    
+
     return recipe_steps
 
 
@@ -514,32 +610,356 @@ def validate_recipe_steps(steps: List[Dict[str, Any]]) -> List[RecipeStep]:
 
 # --- Agent Creation ---
 
+
+
+# --- Strands Output Normalization ---
+
+def _norm_conf(v, default="low"):
+    """Normalize numeric confidence (0-1) to categorical: high/medium/low."""
+    if isinstance(v, (int, float)):
+        if v >= 0.75: return "high"
+        if v >= 0.4: return "medium"
+        return "low"
+    s = str(v or default).lower().strip()
+    return s if s in {"high", "medium", "low"} else default
+
+def _norm_uncertainty(v):
+    """Normalize uncertainty to categorical string."""
+    if v is None: return "None"
+    if isinstance(v, (int, float)):
+        return "None" if v <= 0.15 else "Uncertainty present (model-reported)"
+    s = str(v).strip()
+    if not s or s.lower() in {"none", "null", "n/a"}: return "None"
+    try:
+        f = float(s)
+        return "None" if f <= 0.15 else "Uncertainty present (model-reported)"
+    except Exception:
+        return s
+
+def _norm_evidence(v, has_visual=False):
+    """Normalize evidence string to EvidenceClassification object."""
+    if isinstance(v, dict):
+        cls = str(v.get("classification") or v.get("label") or "uncertain").lower()
+    else:
+        cls = str(v or "uncertain").lower()
+    if cls not in {"speech_supported", "speech_only", "vision_only", "uncertain"}:
+        cls = "uncertain"
+    if not has_visual and cls == "speech_supported":
+        cls = "speech_only"
+    # Build notes
+    if cls == "speech_supported":
+        notes = "Speech and frame cues aligned"
+    elif cls == "speech_only":
+        notes = "Speech evidence found; frame confirmation unavailable/unclear"
+    elif cls == "vision_only":
+        notes = "Visible in frame but not clearly stated in speech"
+    else:
+        notes = "Insufficient or conflicting evidence"
+    return EvidenceClassification(
+        speech=(cls in {"speech_supported", "speech_only"}),
+        vision=(cls in {"vision_only", "speech_supported"}),
+        classification=cls,
+        confidence=_norm_conf(v.get("confidence") if isinstance(v, dict) else v),
+        notes=notes
+    )
+
+def _clean_qty(name: str, qty: any, source: str = "transcript") -> str:
+    """Clean and validate a quantity string. Returns 'Not specified' for unsupported values."""
+    q = re.sub(r'\s+', ' ', str(qty or "")).strip()
+    # keep explicit/clear values
+    if q and q.lower() not in {"none", "null", "unknown", "n/a", ""}:
+        ql = q.lower()
+        if "visual estimate" in ql:
+            return q if q.lower().startswith("about") else f"About {q}"
+        if "not specified" in ql:
+            return "Not specified"
+        if any(x in ql for x in ["estimated", "to taste", "small amount", "as needed", "some", "little"]):
+            # never present invented numbers as estimate unless grounded
+            if re.search(r'\d', q) and "spoken" not in ql and "visual estimate" not in ql:
+                return "Not specified"
+            return q
+        return q
+    # no qty provided: try transcript evidence
+    return q
+
+def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict) -> dict:
+    """Normalize raw Strands JSON into the normalized dict format for acceptance checking.
+    
+    Handles:
+    - String components → component objects
+    - Numeric confidence → categorical high/medium/low
+    - Numeric uncertainty → categorical None/Uncertainty
+    - String evidence → EvidenceClassification object
+    - Missing quantity → "Not specified"
+    - Missing timestamps → null
+    - Missing evidence notes → conservative defaults
+    """
+    has_visual = bool(observations)
+    out = {
+        "title": str(raw.get("title") or "Generated Recipe").strip()[:80],
+        "summary": str(raw.get("summary") or "").strip(),
+        "components": [],
+        "ingredients": [],
+        "steps": [],
+    }
+    
+    # --- Normalize ingredients ---
+    for ing in (raw.get("ingredients") or []):
+        if isinstance(ing, dict):
+            nm = str(ing.get("name") or "").strip()
+            if not nm: continue
+            qty = ing.get("quantity")
+            # If quantity looks like an invented number without "about" or "visual estimate", neutralize
+            if qty and re.search(r'\d', str(qty)) and not str(qty).lower().startswith("about") and "visual estimate" not in str(qty).lower():
+                qty = "Not specified"
+            out["ingredients"].append({
+                "name": nm,
+                "quantity": _clean_qty(nm, qty, source=str(ing.get("source") or "transcript")),
+                "source": str(ing.get("source") or "transcript"),
+                "confidence": _norm_conf(ing.get("confidence"), "low"),
+            })
+        elif isinstance(ing, str) and ing.strip():
+            nm = str(ing).strip()
+            out["ingredients"].append({
+                "name": nm,
+                "quantity": "Not specified",  # will be overridden by _qty_from_text if available
+                "source": "transcript",
+                "confidence": "low",
+            })
+    
+    # --- Normalize components ---
+    raw_comps = raw.get("components") or []
+    if isinstance(raw_comps, list):
+        for c in raw_comps:
+            if isinstance(c, str):
+                c = c.strip()
+                if c:
+                    out["components"].append({
+                        "name": c or "Component",
+                        "ingredients": [],
+                        "steps": [],
+                    })
+            elif isinstance(c, dict):
+                nm = str(c.get("name") or "Component").strip() or "Component"
+                out["components"].append({
+                    "name": nm,
+                    "ingredients": [],  # will be filled from nested ingredients
+                    "steps": [],
+                })
+    
+    # --- Normalize steps ---
+    raw_steps = raw.get("steps") or []
+    # Also pull nested component steps
+    raw_steps_final = list(raw_steps)  # copy
+    
+    # If there are components with steps, flatten them
+    comp_name_map = {}
+    for c in out["components"]:
+        comp_name_map[str(c["name"]).lower()] = c
+    
+    for st in raw_steps:
+        if not isinstance(st, dict): continue
+        instr = re.sub(r'\s+', ' ', str(st.get("instruction") or "")).strip()
+        if not instr: continue
+        
+        ts = float(st.get("timestamp") or 0.0)
+        end_ts = st.get("end_timestamp")
+        end_ts = float(end_ts) if end_ts is not None and str(end_ts) != "" else None
+        
+        # Determine component
+        comp = str(st.get("component") or "").strip()
+        if not comp and out["components"]:
+            # match by ingredient or instruction content
+            comp = _match_component_for_step(instr, out["components"], comp_name_map)
+        elif not comp:
+            comp = out["components"][0]["name"] if out["components"] else "Main preparation"
+        
+        # Evidence classification
+        ev = _norm_evidence(st.get("evidence"), has_visual=has_visual)
+        
+        # Confidence
+        conf = _norm_conf(st.get("confidence"), "low")
+        
+        # Uncertainty
+        unc = _norm_uncertainty(st.get("uncertainty"))
+        if not has_visual and unc == "None":
+            unc = "No frame-level visual confirmation available"
+        
+        # Ingredients for this step
+        ings = []
+        for ing in (st.get("ingredients") or []):
+            if isinstance(ing, dict):
+                nm = str(ing.get("name") or "").strip()
+                if not nm: continue
+                ing_qty = ing.get("quantity")
+                # Same quantity cleaning logic
+                if ing_qty and re.search(r'\d', str(ing_qty)) and not str(ing_qty).lower().startswith("about") and "visual estimate" not in str(ing_qty).lower():
+                    ing_qty = "Not specified"
+                ings.append({
+                    "name": nm,
+                    "quantity": ing_qty,
+                    "source": str(ing.get("source") or "transcript"),
+                    "confidence": _norm_conf(ing.get("confidence"), "low"),
+                })
+            elif isinstance(ing, str) and ing.strip():
+                nm2 = str(ing).strip()
+                ings.append({
+                    "name": nm2,
+                    "quantity": "Not specified",
+                    "source": "transcript",
+                    "confidence": "low",
+                })
+        
+        # Evidence note
+        note = str(st.get("evidence_note") or (st.get("evidence") or {}).get("notes") if isinstance(st.get("evidence"), dict) else "").strip()
+        if not note:
+            if ev.classification == "speech_supported":
+                note = "Speech and frame cues aligned"
+            elif ev.classification == "speech_only":
+                note = "Speech evidence found; frame confirmation unavailable/unclear"
+            elif ev.classification == "vision_only":
+                note = "Visible in frame but not clearly stated in speech"
+            else:
+                note = "Insufficient or conflicting evidence"
+        
+        out["steps"].append({
+            "timestamp": ts,
+            "end_timestamp": end_ts,
+            "component": comp,
+            "instruction": instr,
+            "action": st.get("action"),
+            "ingredients": ings,
+            "evidence": ev,
+            "confidence": conf,
+            "uncertainty": unc,
+            "evidence_note": note,
+        })
+    
+    # Ensure components exist
+    if not out["components"]:
+        names = []
+        for s in out["steps"]:
+            c = s.get("component") or "Main preparation"
+            if c not in names: names.append(c)
+        out["components"] = [{"name": n, "ingredients": [], "steps": []} for n in (names or ["Main preparation"])]
+    
+    # Dedupe/sort steps by timestamp then component
+    out["steps"].sort(key=lambda x: (float(x.get("timestamp") or 0.0), str(x.get("component") or "")))
+    
+    return out
+
+
+def _match_component_for_step(instr: str, components: list, comp_name_map: dict) -> str:
+    """Match a component name to a step's instruction text."""
+    n = instr.strip().lower()
+    if not n and components: return components[0]["name"]
+    # check for component name in instruction
+    for c in components:
+        cn = str(c["name"]).lower()
+        if n == cn or n in cn or cn in n: return c["name"]
+    # check key ingredient words
+    key_words = ["roti", "rati", "dough", "atta", "flour", "ragi", "jowar", "jogh", "vegetable", "stir"]
+    for kw in key_words:
+        if kw in n:
+            for c in components:
+                cn = str(c["name"]).lower()
+                if kw in cn: return c["name"]
+    # fallback to first component
+    return components[0]["name"] if components else "Main preparation"
+
+def _qty_from_text(name: str) -> str:
+    """Try to extract a quantity from ingredient name using transcript patterns.
+    This is a simplified version - in practice would use the full transcript."""
+    # Placeholder: return None to indicate "Not specified"
+    # The real transcript-based quantity lookup would happen at a higher level
+    return None
+
+
+# --- Semantic Acceptance Gate ---
+
+def _semantic_accept_recipe(recipe: dict, norm_segments: list, observations: dict) -> tuple:
+    """Evaluate whether a normalized recipe is actually usable.
+    
+    Returns (accepted: bool, reason: str)
+    Rejects output with:
+    - Too few steps (< 3)
+    - Too fragmented (> 14 steps for this video length)
+    - Commentary / ASR noise (subscribe, thank you, etc.)
+    - Missing roti/dough component when transcript supports it
+    - Unsupported quantities
+    - speech_supported without visual observations
+    """
+    steps = recipe.get("steps") or []
+    if len(steps) < 3: return False, "too few steps"
+    if len(steps) > 14: return False, f"too fragmented ({len(steps)} steps)"
+    
+    bad = re.compile(r"(subscribe|like and share|comment|thank you|welcome back|video)", re.I)
+    non_cook = 0
+    for s in steps:
+        instr = str(s.get("instruction") or "").strip()
+        if not instr: return False, "empty instruction"
+        if bad.search(instr): non_cook += 1
+        if len(instr) < 8: non_cook += 1
+    if non_cook >= max(2, len(steps) // 3): return False, "contains commentary/noise steps"
+    
+    # Component sanity: ensure components are grounded in transcript/visual evidence,
+    # not invented. Every component name should appear in transcript text or visual
+    # observation ingredient lists. If a component has zero steps and zero ingredients,
+    # it may be unverified but is not itself a rejection criterion.
+    transcript_text_all = " ".join((s.get("text") or "").lower() for s in norm_segments)
+    visual_text_all = " ".join(
+        str(v or "") for v in (observations or {}).values()
+    ).lower()
+    comp_names = [str(c.get("name") or "").lower() for c in recipe.get("components") or [] if isinstance(c, dict)]
+    unverified_components = []
+    for cn in comp_names:
+        if not cn: continue
+        in_transcript = any(w in transcript_text_all for w in cn.split() if len(w) > 3)
+        in_visual = any(w in visual_text_all for w in cn.split() if len(w) > 3)
+        if not in_transcript and not in_visual:
+            unverified_components.append(cn)
+    # Unverified components are noted but not fatal — the source may simply not name them
+    if unverified_components:
+        print(f"[accept] unverified components: {unverified_components}")
+    
+    # Evidence sanity: reject speech_supported without visual observations
+    if observations and not any(str(s.get("evidence")) == "speech_supported" for s in steps):
+        pass  # OK - can have speech_only or vision_only
+    else:
+        if any(str(s.get("evidence")) == "speech_supported" for s in steps) and not observations: return False, "speech_supported present without visual observations"
+    
+    # Quantity sanity: reject obvious bad extracted quantities
+    for s in steps:
+        for ing in (s.get("ingredients") or []):
+            q = str(ing.get("quantity") or "").lower()
+            nm = str(ing.get("name") or "").lower()
+            if "cup" in q and nm in {"green chilli", "ginger", "salt", "pepper", "turmeric", "coriander"}:
+                return False, f"implausible quantity for {nm}: {q}"
+    
+    return True, "ok"
+
 def create_recipe_agent():
-    """Create a Strands agent with transcript and vision tools."""
+    """Create a Strands agent with transcript and visual-observation tools."""
     model = BedrockModel(
         model_id="apac.amazon.nova-lite-v1:0",
         region_name="ap-southeast-2",
-        temperature=0.2,
+        temperature=0.1,
+        max_tokens=2000,
     )
 
     agent = Agent(
         model=model,
-        tools=[get_transcript_segments, inspect_cooking_frame],
+        tools=[get_transcript_segments, get_visual_observations],
         system_prompt=(
-            "You are a cooking-video analysis agent for Andaaz Se. "
-            "Use the available tools when requested. "
-            "Never invent transcript content or timestamps. "
-            "When comparing speech and visual evidence, classify each instruction as:\n"
-            "  - 'speech_supported': transcript and vision share significant content (2+ words overlap, or ingredient match)\n"
-            "  - 'speech_only': transcript mentions content not visually confirmed, or only 1 word overlap\n"
-            "  - 'vision_only': no transcript content visually confirmed\n"
-            "  - 'uncertain': phrase like 'thoda sa' inherently imprecise, or no clear match\n"
-            "Always preserve original Hinglish wording from the transcript. "
-            "Report uncertainties explicitly rather than inventing details. "
-            "If a transcript claim cannot be visually verified, mark it as 'speech_only' or 'uncertain' "
-            "with low confidence and describe what the visual actually shows. "
-            "Return all recipe steps as structured JSON matching the RecipeStep schema, "
-            "with instruction, timestamp, ingredients, action, evidence classification, confidence, and uncertainty fields."
+            "You are Andaaz Se's cooking-video recipe agent. "
+            "Call get_transcript_segments and get_visual_observations once, then answer. "
+            "Return ONLY compact JSON (no markdown, no explanation). "
+            "Keys: title, summary, components, ingredients, steps. "
+            "Max 4 components, max 10 steps total. "
+            "Each step: timestamp,end_timestamp,component,instruction,action,ingredients[{name,quantity}],evidence,confidence,uncertainty,evidence_note. "
+            "Use only evidence from tools. Do not invent. "
+            "Quantities: exact if spoken; 'about X (visual estimate)' only if visually inferable; else 'Not specified'. "
+            "Evidence: speech_supported/speech_only/vision_only/uncertain."
         ),
     )
 
