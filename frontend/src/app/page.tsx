@@ -19,7 +19,7 @@ const starterRecipes: Recipe[] = [
     description: "Rich, slow-cooked carrot pudding with nuts and a hint of cardamom.",
     duration: "30 min",
     image:
-      "https://images.unsplash.com/photo-1601050690117-94f5f6fa8bd7?auto=format&fit=crop&w=1000&q=85",
+      "https://www.streetsofpunjab.com.au/images/gajar-halwa.webp",
     favorite: false,
   },
   {
@@ -28,7 +28,7 @@ const starterRecipes: Recipe[] = [
     description: "A comforting South Indian breakfast made with roasted semolina.",
     duration: "15 min",
     image:
-      "https://images.unsplash.com/photo-1626132647523-66f5bf380027?auto=format&fit=crop&w=1000&q=85",
+      "https://clubmahindra.gumlet.io/blog/images/Vegetable-Upma-resized-1.jpg?dpr=2.6&w=376",
     favorite: false,
   },
   {
@@ -37,7 +37,7 @@ const starterRecipes: Recipe[] = [
     description: "Light, flavourful flattened rice tossed with spices and peanuts.",
     duration: "15 min",
     image:
-      "https://images.unsplash.com/photo-1606491956689-2ea866880c84?auto=format&fit=crop&w=1000&q=85",
+      "https://media-assets.swiggy.com/swiggy/image/upload/f_auto%2Cq_auto%2Cfl_lossy/irzppvkxey1twvbbljze",
     favorite: false,
   },
 ]
