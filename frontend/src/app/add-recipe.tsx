@@ -74,7 +74,7 @@ export default function AddRecipe() {
   useEffect(() => {
     // Try to load transcript segments if we have a jobId
     if (jobId) {
-      fetch(`http://localhost:8002/transcription/${jobId}`)
+      fetch(`http://localhost:8000/transcription/${jobId}`)
         .then((r) => r.json())
         .then((data) => {
           if (data.segments && data.segments.length > 0) {
@@ -135,7 +135,7 @@ export default function AddRecipe() {
     setGenerationError(null)
 
     try {
-      const response = await fetch(`http://localhost:8002/generate-recipe`, {
+      const response = await fetch(`http://localhost:8000/generate-recipe`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

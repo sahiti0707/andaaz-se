@@ -89,7 +89,7 @@ export default function AddRecipePage() {
 
     const fetchTranscript = async () => {
       try {
-        const res = await fetch(`http://localhost:8002/transcription/${jobId}`)
+        const res = await fetch(`http://localhost:8000/transcription/${jobId}`)
         const data = await res.json()
 
         if (!res.ok) {
@@ -226,7 +226,7 @@ export default function AddRecipePage() {
     setRecipeData(null)
 
     try {
-      const res = await fetch(`http://localhost:8002/generate-recipe`, {
+      const res = await fetch(`http://localhost:8000/generate-recipe`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
