@@ -210,7 +210,8 @@ def analyze_frames_with_bedrock(frame_paths: dict[float, str]) -> dict[float, di
                         {"image": {"format": "jpeg", "source": {"bytes": image_bytes}}},
                         {"text": (
                             f"You are analyzing a cooking video frame at {ts}s. Identify: "
-                            "1) Ingredients visible, 2) Cooking vessel/utensils, 3) Cooking action being performed, "
+                            "1) Ingredients visible WITH their quantities/measurements (e.g., '1 tsp salt', '2 tbsp oil', '1 cup dahi'), "
+                            "2) Cooking vessel/utensils, 3) Cooking action being performed, "
                             "4) Changes in colour and texture, 5) Any uncertainties. "
                             "Be concise and factual. Do not invent details. Return as a structured list."
                         )}

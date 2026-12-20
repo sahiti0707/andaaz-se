@@ -260,12 +260,40 @@ def parse_visual_observations(result_text: str) -> dict:
     observations_str = match.group(1)
     result = {}
     
+    # Try structured format first: "Category: value"
     for category in ["Ingredients visible", "Cooking vessel/utensils",
                      "Cooking action being performed", "Changes in colour and texture",
                      "Uncertainties"]:
         cat_match = re.search(rf'{re.escape(category)}: (.+)$', observations_str, re.MULTILINE | re.DOTALL)
         if cat_match:
             result[category] = cat_match.group(1).strip()
+    
+    # If structured format didn't work, try numbered list format:
+    # "1) Ingredients: '1 cup dahi', '1 tsp salt', ..."
+    if not result.get("Ingredients visible"):
+        ing_match = re.search(r'1\)\s*Ingredients?:?\s*(.+?)(?=\n\d\)|\Z)', observations_str, re.DOTALL | re.IGNORECASE)
+        if ing_match:
+            result["Ingredients visible"] = ing_match.group(1).strip()
+    
+    if not result.get("Cooking vessel/utensils"):
+        vessel_match = re.search(r'2\)\s*Cooking vessel/utensils?:?\s*(.+?)(?=\n\d\)|\Z)', observations_str, re.DOTALL | re.IGNORECASE)
+        if vessel_match:
+            result["Cooking vessel/utensils"] = vessel_match.group(1).strip()
+    
+    if not result.get("Cooking action being performed"):
+        action_match = re.search(r'3\)\s*Cooking action:?\s*(.+?)(?=\n\d\)|\Z)', observations_str, re.DOTALL | re.IGNORECASE)
+        if action_match:
+            result["Cooking action being performed"] = action_match.group(1).strip()
+    
+    if not result.get("Changes in colour and texture"):
+        changes_match = re.search(r'4\)\s*Changes in colour and texture:?\s*(.+?)(?=\n\d\)|\Z)', observations_str, re.DOTALL | re.IGNORECASE)
+        if changes_match:
+            result["Changes in colour and texture"] = changes_match.group(1).strip()
+    
+    if not result.get("Uncertainties"):
+        unc_match = re.search(r'5\)\s*Uncertainties?:?\s*(.+?)(?=\n\d\)|\Z)', observations_str, re.DOTALL | re.IGNORECASE)
+        if unc_match:
+            result["Uncertainties"] = unc_match.group(1).strip()
     
     return result
 
@@ -569,8 +597,7 @@ def generate_recipe_steps(transcripts: list, visual_results: dict) -> List[Dict[
             ing_dict = ing.model_dump()
             if not ing_dict.get("quantity") or ing_dict.get("quantity") in {"Not specified", None, ""}:
                 vqty = _qty_from_visual(ing_dict.get("name", ""), visual)
-                if vqty:
-                    ing_dict["quantity"] = vqty
+                ing_dict["quantity"] = vqty or "Not specified"
             final_ings.append(ing_dict)
 
         step = {
@@ -665,8 +692,18 @@ def _norm_evidence(v, has_visual=False, step_ingredients=None, observations=None
     if has_visual and cls == "speech_only" and step_ingredients and observations:
         visual_text = " ".join(str(v or "") for v in observations.values()).lower()
         ing_names = [str(i.get("name") or "").lower() for i in step_ingredients if isinstance(i, dict)]
-        if ing_names and any(any(w in visual_text for w in nm.split() if len(w) > 3) for nm in ing_names):
-            cls = "speech_supported"
+        if ing_names:
+            # Match if any ingredient word (>2 chars) appears in visual text
+            match_found = False
+            for nm in ing_names:
+                for w in nm.split():
+                    if len(w) > 2 and w in visual_text:
+                        match_found = True
+                        break
+                if match_found:
+                    break
+            if match_found:
+                cls = "speech_supported"
     
     # Build notes
     if cls == "speech_supported":
@@ -702,7 +739,7 @@ def _clean_qty(name: str, qty: any, source: str = "transcript") -> str:
             return q
         return q
     # no qty provided: try transcript evidence
-    return q
+    return q if q else "Not specified"
 
 
 def _qty_from_visual(name: str, observations: dict) -> str:
@@ -710,32 +747,32 @@ def _qty_from_visual(name: str, observations: dict) -> str:
 
     Looks through frame observations for the ingredient name and tries to
     extract a quantity (e.g., "1 cup", "2 tbsp", "handful").
-    Returns None if not found.
+    Returns "Not specified" if not found.
     """
     if not observations or not name:
-        return None
+        return "Not specified"
     nm = name.lower().strip()
-    # Build a single text blob from all observations
+    # Build a single text blob from all observation fields
     visual_text = " ".join(str(v or "") for v in observations.values()).lower()
     if nm not in visual_text:
-        return None
-    # Try to extract a quantity near the ingredient name
-    # Look for patterns like "1 cup of X", "X: 1 cup", "X - 1 cup"
+        return "Not specified"
     import re as _re
-    # Search for quantity patterns near the ingredient name
-    patterns = [
-        rf"{_re.escape(nm)}[^a-zA-Z]*?(\d+(?:\.\d+)?)\s*(cup|tbsp|tsp|tablespoon|teaspoon|pinch|handful|piece|pcs|gram|kg|ml|liter|l)",
-        rf"(\d+(?:\.\d+)?)\s*(cup|tbsp|tsp|tablespoon|teaspoon|pinch|handful|piece|pcs|gram|kg|ml|liter|l)[^a-zA-Z]*?{_re.escape(nm)}",
-    ]
-    for pat in patterns:
-        m = _re.search(pat, visual_text)
+    # Split the text into ingredient entries by comma or bullet/number separators.
+    # Then for each entry that contains the ingredient name, extract its quantity.
+    entries = _re.split(r'[,;]|\n\s*[-•*]|\n\s*\d+\)', visual_text)
+    for entry in entries:
+        entry = entry.strip().strip("'\"")
+        if nm not in entry:
+            continue
+        # Within this entry, look for number + unit
+        m = _re.search(r'(\d+(?:\.\d+)?)\s*(cup|tbsp|tsp|tablespoon|teaspoon|pinch|handful|piece|pcs|gram|kg|ml|liter|l)', entry)
         if m:
-            return f"{m.group(1)} {m.group(2)}"
-    # Fallback: check if ingredient appears with any number nearby
-    m = _re.search(rf"{_re.escape(nm)}[^.]*?(\d+)", visual_text)
-    if m:
-        return f"{m.group(1)} (visual estimate)"
-    return None
+            return f"{m.group(1)} {m.group(2)} (visual estimate)"
+        # Fallback: any number in this entry
+        m = _re.search(r'(\d+)', entry)
+        if m:
+            return f"{m.group(1)} (visual estimate)"
+    return "Not specified"
 
 def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict) -> dict:
     """Normalize raw Strands JSON into the normalized dict format for acceptance checking.
@@ -842,7 +879,7 @@ def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict
                 ing_qty = ing.get("quantity")
                 # Extract quantity from visual observations if not provided
                 if not ing_qty or str(ing_qty).strip().lower() in {"not specified", "none", "null", "unknown", "n/a", ""}:
-                    ing_qty = _qty_from_visual(nm, observations)
+                    ing_qty = _qty_from_visual(nm, observations) or "Not specified"
                 # Neutralize invented numbers without visual/spoken grounding
                 if ing_qty and re.search(r'\d', str(ing_qty)) and not str(ing_qty).lower().startswith("about") and "visual estimate" not in str(ing_qty).lower():
                     ing_qty = "Not specified"
@@ -864,6 +901,11 @@ def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict
         
         # Confidence
         conf = _norm_conf(st.get("confidence"), "low")
+        
+        # Uncertainty
+        unc = _norm_uncertainty(st.get("uncertainty"))
+        if not has_visual and unc == "None":
+            unc = "No frame-level visual confirmation available"
         
         # Evidence classification (upgraded when visuals confirm ingredients)
         ev = _norm_evidence(st.get("evidence"), has_visual=has_visual, step_ingredients=ings, observations=observations)
