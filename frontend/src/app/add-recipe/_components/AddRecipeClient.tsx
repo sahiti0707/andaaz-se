@@ -575,16 +575,14 @@ export default function AddRecipePage() {
                   const rawItems = (fromList.length ? fromList : (recipeData.recipe.steps || []).flatMap((s: any) => (s.ingredients || [])))
                     .map((ing: any) => ({ name: typeof ing === "string" ? ing : ing?.name, quantity: typeof ing === "object" ? ing?.quantity : undefined }))
                     .filter((x: any) => typeof x.name === "string" && x.name.trim().length > 0)
-                  // Split comma-separated ingredient names into individual items
-                  const items: Array<{name: string; quantity?: string}> = []
-                  rawItems.forEach((r: any) => {
-                    const parts = r.name.split(/,|and|&/i).map((p: string) => p.trim()).filter((p: string) => p.length > 0)
-                    parts.forEach((p: string) => {
-                      items.push({ name: p, quantity: r.quantity })
-                    })
-                  })
+                  // Deduplicate by lowercase name without splitting by commas (ingredients may contain commas)
                   const seen = new Set<string>()
-                  const deduped = items.filter((x: any) => { const k = x.name.toLowerCase().replace(/\s+/g, ' ').trim(); if (seen.has(k)) return false; seen.add(k); return true; })
+                  const deduped = rawItems.filter((x: any) => {
+                    const k = x.name.toLowerCase().replace(/\s+/g, ' ').trim()
+                    if (seen.has(k)) return false
+                    seen.add(k)
+                    return true
+                  })
                   return deduped.length ? (
                     <ul className="generated-ingredients-list">
                       {deduped.map((ing: any) => <li key={ing.name}>{ing.name}<span className="ingredient-qty"> — {ing.quantity || "Not specified"}</span></li>)}

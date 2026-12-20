@@ -342,19 +342,24 @@ def extract_ingredients(transcript_text: str, visual: dict) -> List[IngredientCh
     vis_ingredients = visual.get('Ingredients visible', '')
     if vis_ingredients:
         for word in vis_ingredients.lower().split(','):
-            word = word.strip()
+            word = word.strip().strip("'\"")
             if word and word not in [i.name.lower() for i in ingredients]:
-                # Determine source
+                # Extract just the ingredient name (last 1-2 words after quantity)
+                parts = word.split()
+                if len(parts) >= 2 and parts[0].isdigit():
+                    name = " ".join(parts[1:])  # Skip the quantity number
+                else:
+                    name = word
                 source = 'vision'
                 conf = 'low'
                 # Check if also in transcript
                 for kw_hinglish, kw_english in ingredient_keywords.items():
-                    if kw_hinglish == word.lower() or kw_english == word.lower():
+                    if kw_hinglish == name.lower() or kw_english == name.lower():
                         source = 'both'
                         conf = 'medium'
                         break
                 ingredients.append(IngredientChanged(
-                    name=word,
+                    name=name,
                     source=source,
                     confidence=conf
                 ))
