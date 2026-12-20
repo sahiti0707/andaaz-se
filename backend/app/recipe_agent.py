@@ -111,7 +111,7 @@ def _normalize_transcript_segments(segments: List[Dict[str, Any]]) -> List[Dict[
 
 # --- Tool: get_transcript_segments ---
 
-def _compact_transcript_for_agent(segments: List[dict], max_items: int = 40) -> List[dict]:
+def _compact_transcript_for_agent(segments: List[dict], max_items: int = 25) -> List[dict]:
     segs = _normalize_transcript_segments(segments)
     cleaned = []
     noise_pat = re.compile(r'\b(subscribe|like|comment|channel|thank you|video)\b', re.I)
@@ -902,7 +902,7 @@ def _semantic_accept_recipe(recipe: dict, norm_segments: list, observations: dic
     """
     steps = recipe.get("steps") or []
     if len(steps) < 3: return False, "too few steps"
-    if len(steps) > 14: return False, f"too fragmented ({len(steps)} steps)"
+    if len(steps) > 18: return False, f"too fragmented ({len(steps)} steps)"
     
     bad = re.compile(r"(subscribe|like and share|comment|thank you|welcome back|video)", re.I)
     non_cook = 0
@@ -955,7 +955,7 @@ def create_recipe_agent():
         model_id="apac.amazon.nova-lite-v1:0",
         region_name="ap-southeast-2",
         temperature=0.1,
-        max_tokens=2000,
+        max_tokens=3000,
     )
 
     agent = Agent(
