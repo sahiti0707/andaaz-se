@@ -58,31 +58,11 @@ export default function LoginPage() {
   return (
     <main className={styles.page}>
       <section className={styles.visual}>
-        <div className={styles.visualOverlay} />
-
-        <div className={styles.brand}>
-          <span className={styles.brandIcon}>A</span>
-          <span>Andaaz-Se</span>
-        </div>
-
-        <div className={styles.visualContent}>
-          <span className={styles.eyebrow}>YOUR KITCHEN, YOUR STORY</span>
-
-          <h1>
-            Every recipe
-            <br />
-            has a <em>story.</em>
-          </h1>
-
-          <p>
-            Capture your cooking moments, turn videos into recipes,
-            and keep every delicious idea in one place.
-          </p>
-        </div>
-
-        <div className={styles.visualFooter}>
-          Made with love, shared with andaaz.
-        </div>
+        <img
+          src="/WhatsApp%20Image%202026-12-20%20at%2021.21.17.jpeg"
+          alt="Cooking demo"
+          className={styles.loginImage}
+        />
       </section>
 
       <section className={styles.formSection}>

@@ -11,21 +11,10 @@
 .visual {
   position: relative;
   min-height: 100vh;
-  padding: 45px 55px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+  padding: 0;
+  display: block;
   overflow: hidden;
-  color: white;
-
-  background:
-    linear-gradient(
-      180deg,
-      rgba(35, 22, 14, 0.25),
-      rgba(35, 22, 14, 0.72)
-    ),
-    url("/login_image.png")
-    center / cover no-repeat;
+  background: #35221e;
 }
 
 .visualOverlay {
@@ -33,10 +22,18 @@
   inset: 0;
   background: linear-gradient(
     135deg,
-    rgba(65, 39, 22, 0.2),
-    rgba(30, 20, 14, 0.45)
+    rgba(65, 39, 22, 0.35),
+    rgba(30, 20, 14, 0.55)
   );
   pointer-events: none;
+}
+
+.loginImage {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
 }
 
 .brand,
