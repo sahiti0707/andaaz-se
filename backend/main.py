@@ -461,7 +461,7 @@ def generate_recipe(request: GenerateRecipeRequest):
             prompt = (
                 "Use get_transcript_segments and get_visual_observations once. "
                 "Return ONLY compact JSON with keys: title,summary,components,ingredients,steps. "
-                "Max 3 components, max 8 steps. No markdown, no extra text. "
+                "Max 6 components, max 14 steps. No markdown, no extra text. "
                 "Each step has timestamp,end_timestamp,component,instruction,action,ingredients[{name,quantity}],"
                 "evidence,confidence,uncertainty,evidence_note. "
                 "Use evidence only. For quantities: use spoken values exactly; "
@@ -471,7 +471,8 @@ def generate_recipe(request: GenerateRecipeRequest):
                 "speech_only when only speech supports it, vision_only when only visuals support it. "
                 "Group related actions into cookable stages, not transcript lines. "
                 "Write specific, differentiated instructions (not generic repeats). "
-                "Assign each step to the correct component. Do not repeat transcript."
+                "Assign each step to the correct component. Do not repeat transcript. "
+                "Cover the FULL video chronologically from start to finish."
             )
             agent_result = agent(prompt)
             agent_text = str(agent_result)

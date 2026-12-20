@@ -826,10 +826,19 @@ def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict
     }
     
     # --- Normalize ingredients ---
+    # Non-ingredient items that should not appear as ingredients
+    NON_INGREDIENTS = {
+        "yellow marinade", "red marinade", "paneer tikka", "paneer", "marinade",
+        "marinade", "green chutney", "red chilli powder", "chilli powder",
+    }
+    
     for ing in (raw.get("ingredients") or []):
         if isinstance(ing, dict):
             nm = str(ing.get("name") or "").strip()
             if not nm: continue
+            # Skip non-ingredient items (preparations, finished dishes)
+            if nm.lower() in NON_INGREDIENTS:
+                continue
             qty = ing.get("quantity")
             # Extract quantity from visual observations if not provided
             if not qty or str(qty).strip().lower() in {"not specified", "none", "null", "unknown", "n/a", ""}:
@@ -845,6 +854,9 @@ def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict
             })
         elif isinstance(ing, str) and ing.strip():
             nm = str(ing).strip()
+            # Skip non-ingredient items
+            if nm.lower() in NON_INGREDIENTS:
+                continue
             ing_qty = _qty_from_visual(nm, observations)
             out["ingredients"].append({
                 "name": nm,
@@ -906,6 +918,9 @@ def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict
             if isinstance(ing, dict):
                 nm = str(ing.get("name") or "").strip()
                 if not nm: continue
+                # Skip non-ingredient items (preparations, finished dishes)
+                if nm.lower() in NON_INGREDIENTS:
+                    continue
                 ing_qty = ing.get("quantity")
                 # Extract quantity from visual observations if not provided
                 if not ing_qty or str(ing_qty).strip().lower() in {"not specified", "none", "null", "unknown", "n/a", ""}:
@@ -919,6 +934,9 @@ def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict
                 })
             elif isinstance(ing, str) and ing.strip():
                 nm2 = str(ing).strip()
+                # Skip non-ingredient items
+                if nm2.lower() in NON_INGREDIENTS:
+                    continue
                 ing_qty = _qty_from_visual(nm2, observations)
                 ings.append({
                     "name": nm2,
