@@ -15,6 +15,9 @@ type GeneratedStep = {
   speech: boolean
   vision: boolean
   uncertainty: string | null
+  // Metadata added during enhancement (not part of the API contract)
+  _badge?: EvidenceBadge
+  _visualObs?: VisualObservation | null
 }
 
 type RecipeOverview = {
@@ -169,7 +172,7 @@ export default function AddRecipe() {
 
           let uncertainty = null
           if (s.uncertainty) uncertainty = s.uncertainty
-          else if (visualObs?.uncertainties) uncertainty = visualObs.uncertainties
+          else if ((visualObs as any)?.uncertainties) uncertainty = (visualObs as any).uncertainties
           else if (!s.text.trim()) uncertainty = "No step text"
 
           return {
@@ -208,6 +211,7 @@ export default function AddRecipe() {
         end: s.end,
         speech: s.speech,
         vision: s.vision,
+        uncertainty: s.uncertainty ?? null,
       })),
       title: recipeOverview?.title || defaultTitle,
     })

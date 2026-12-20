@@ -842,7 +842,18 @@ def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict
             c = s.get("component") or "Main preparation"
             if c not in names: names.append(c)
         out["components"] = [{"name": n, "ingredients": [], "steps": []} for n in (names or ["Main preparation"])]
-    
+
+    # Populate component.steps from the flat step list (frontend reads components[].steps)
+    comp_steps_map = {str(c["name"]).lower(): c for c in out["components"]}
+    for s in out["steps"]:
+        cname = str(s.get("component") or "").strip().lower()
+        target = comp_steps_map.get(cname)
+        if not target and out["components"]:
+            target = out["components"][0]
+        if target:
+            step_copy = {k: v for k, v in s.items() if k != "component"}
+            target.setdefault("steps", []).append(step_copy)
+
     # Dedupe/sort steps by timestamp then component
     out["steps"].sort(key=lambda x: (float(x.get("timestamp") or 0.0), str(x.get("component") or "")))
     
