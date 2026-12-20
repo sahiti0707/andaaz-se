@@ -554,11 +554,11 @@ export default function AddRecipePage() {
               <div className="recipe-meta-row">
                 <span className="meta-pill">Visual: {recipeData.visual_status || "unknown"}</span>
                 {recipeData.generation_path === "strands" ? (
-                  <span className="meta-pill">Strands: accepted</span>
+                  <span className="meta-pill strands-accepted">Strands: accepted</span>
                 ) : recipeData.strands_ran ? (
-                  <span className="meta-pill">Strands: rejected</span>
+                  <span className="meta-pill strands-rejected">Strands: rejected</span>
                 ) : (
-                  <span className="meta-pill">Strands: not run</span>
+                  <span className="meta-pill strands-not-run">Strands: not run</span>
                 )}
                 {recipeData.recipe_s3_key && <span className="meta-pill">Saved to S3</span>}
               </div>
@@ -572,11 +572,19 @@ export default function AddRecipePage() {
                 <h4>Ingredients</h4>
                 {(() => {
                   const fromList = Array.isArray(recipeData.ingredient_list) ? recipeData.ingredient_list : []
-                  const items = (fromList.length ? fromList : (recipeData.recipe.steps || []).flatMap((s: any) => (s.ingredients || [])))
+                  const rawItems = (fromList.length ? fromList : (recipeData.recipe.steps || []).flatMap((s: any) => (s.ingredients || [])))
                     .map((ing: any) => ({ name: typeof ing === "string" ? ing : ing?.name, quantity: typeof ing === "object" ? ing?.quantity : undefined }))
                     .filter((x: any) => typeof x.name === "string" && x.name.trim().length > 0)
+                  // Split comma-separated ingredient names into individual items
+                  const items: Array<{name: string; quantity?: string}> = []
+                  rawItems.forEach((r: any) => {
+                    const parts = r.name.split(/,|and|&/i).map((p: string) => p.trim()).filter((p: string) => p.length > 0)
+                    parts.forEach((p: string) => {
+                      items.push({ name: p, quantity: r.quantity })
+                    })
+                  })
                   const seen = new Set<string>()
-                  const deduped = items.filter((x: any) => { const k = x.name.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
+                  const deduped = items.filter((x: any) => { const k = x.name.toLowerCase().replace(/\s+/g, ' ').trim(); if (seen.has(k)) return false; seen.add(k); return true; })
                   return deduped.length ? (
                     <ul className="generated-ingredients-list">
                       {deduped.map((ing: any) => <li key={ing.name}>{ing.name}<span className="ingredient-qty"> — {ing.quantity || "Not specified"}</span></li>)}

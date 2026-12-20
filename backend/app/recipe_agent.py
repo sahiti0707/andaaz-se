@@ -752,26 +752,47 @@ def _qty_from_visual(name: str, observations: dict) -> str:
     if not observations or not name:
         return "Not specified"
     nm = name.lower().strip()
-    # Build a single text blob from all observation fields
-    visual_text = " ".join(str(v or "") for v in observations.values()).lower()
-    if nm not in visual_text:
-        return "Not specified"
     import re as _re
-    # Split the text into ingredient entries by comma or bullet/number separators.
-    # Then for each entry that contains the ingredient name, extract its quantity.
-    entries = _re.split(r'[,;]|\n\s*[-•*]|\n\s*\d+\)', visual_text)
-    for entry in entries:
-        entry = entry.strip().strip("'\"")
-        if nm not in entry:
+
+    # Build text from observation field VALUES only (strip Python dict repr)
+    visual_parts = []
+    for v in observations.values():
+        if not v:
             continue
-        # Within this entry, look for number + unit
-        m = _re.search(r'(\d+(?:\.\d+)?)\s*(cup|tbsp|tsp|tablespoon|teaspoon|pinch|handful|piece|pcs|gram|kg|ml|liter|l)', entry)
+        s = str(v)
+        colon_idx = s.find(':')
+        if colon_idx >= 0:
+            content = s[colon_idx + 1:].strip().strip("'\"")
+        else:
+            content = s.strip().strip("'\"")
+        if content:
+            visual_parts.append(content)
+    visual_text = " ".join(visual_parts)
+
+    # Split into individual ingredient entries by common separators.
+    # Bedrock outputs formats like: "'1 cup dahi', '1 tsp salt', '2 tbsp oil'"
+    # or bullet lists: "- '1 cup dahi'\n- '1 cup sugar'"
+    raw_entries = _re.split(r"[,;•\-]|\n\s*[-•*]|\n\s*\d+\)|\n\s*\d+\.", visual_text)
+
+    for entry in raw_entries:
+        entry = entry.strip().strip("'\"")
+        if not entry or nm not in entry.lower():
+            continue
+        # Strip any category prefix like "Ingredients visible:" or "1) Ingredients:"
+        entry = _re.sub(r'^\d+\)\s*', '', entry)
+        entry = _re.sub(r'^(?:ingredients visible|ingredients|cooking vessel|utensils|cooking action|changes|uncertainties)\s*:\s*', '', entry, flags=_re.I)
+        entry = entry.strip()
+        if not entry:
+            continue
+        # Look for number + unit at the start of the cleaned entry
+        m = _re.match(r"^['\"]?(\d+(?:\.\d+)?)\s*(cup|tbsp|tsp|tablespoon|teaspoon|pinch|handful|piece|pcs|gram|kg|ml|liter|l)\b", entry)
         if m:
             return f"{m.group(1)} {m.group(2)} (visual estimate)"
         # Fallback: any number in this entry
-        m = _re.search(r'(\d+)', entry)
+        m = _re.search(r"(\d+)", entry)
         if m:
             return f"{m.group(1)} (visual estimate)"
+
     return "Not specified"
 
 def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict) -> dict:
@@ -880,9 +901,7 @@ def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict
                 # Extract quantity from visual observations if not provided
                 if not ing_qty or str(ing_qty).strip().lower() in {"not specified", "none", "null", "unknown", "n/a", ""}:
                     ing_qty = _qty_from_visual(nm, observations) or "Not specified"
-                # Neutralize invented numbers without visual/spoken grounding
-                if ing_qty and re.search(r'\d', str(ing_qty)) and not str(ing_qty).lower().startswith("about") and "visual estimate" not in str(ing_qty).lower():
-                    ing_qty = "Not specified"
+                # Keep Strands-provided quantities as-is (they come from Bedrock)
                 ings.append({
                     "name": nm,
                     "quantity": ing_qty,
