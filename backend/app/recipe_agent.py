@@ -111,7 +111,7 @@ def _normalize_transcript_segments(segments: List[Dict[str, Any]]) -> List[Dict[
 
 # --- Tool: get_transcript_segments ---
 
-def _compact_transcript_for_agent(segments: List[dict], max_items: int = 25) -> List[dict]:
+def _compact_transcript_for_agent(segments: List[dict], max_items: int = 60) -> List[dict]:
     segs = _normalize_transcript_segments(segments)
     cleaned = []
     noise_pat = re.compile(r'\b(subscribe|like|comment|channel|thank you|video)\b', re.I)
