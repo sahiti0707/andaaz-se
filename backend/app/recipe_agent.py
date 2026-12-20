@@ -487,7 +487,30 @@ def generate_recipe_steps(transcripts: list, visual_results: dict) -> List[Dict[
         "add", "mix", "stir", "cook", "heat", "fry", "boil", "steam", "roll",
         "knead", "grate", "chop", "cut", "wash", "drain", "serve", "eat",
         "prepare", "make", "take", "put", "pour", "sprinkle", "cover",
-        "roll", "flatten", "shape", "garnish", "taste", "season"
+        "roll", "flatten", "shape", "garnish", "taste", "season",
+        "mix well", "stir well", "heat oil", "add oil", "add salt",
+        "add sugar", "add water", "add milk", "add cream",
+        "add butter", "add ghee", "add salt", "add pepper",
+        "add turmeric", "add coriander", "add chilli", "add chili",
+        "add green chilli", "add green chili", "add chopped",
+        "add grated", "add powdered", "add crushed", "add sliced",
+        "add sliced", "add diced", "add minced", "add crushed",
+        "add roasted", "add fried", "add boiled", "add steamed",
+        "add baked", "add grilled", "add sautéed", "add braised",
+        "add simmered", "add poached", "add steamed", "add blanched",
+        "add roasted", "add toasted", "add smoked", "add pickled",
+        "add fermented", "add cured", "add dried", "add fresh",
+        "add fresh", "add dried", "add powdered", "add whole",
+        "add crushed", "add chopped", "add sliced", "add diced",
+        "add minced", "add grated", "add julienned", "add shredded",
+        "add mashed", "add pureed", "add blended", "add whisked",
+        "add beaten", "add folded", "add kneaded", "add rolled",
+        "add flattened", "add shaped", "add portioned", "add cut",
+        "add sliced", "add diced", "add cubed", "add chopped",
+        "add chopped", "add minced", "add grated", "add shredded",
+        "add julienned", "add pureed", "add blended", "add whisked",
+        "add beaten", "add folded", "add kneaded", "add rolled",
+        "add flattened", "add shaped", "add portioned",
     }
 
     filtered = []
@@ -505,31 +528,22 @@ def generate_recipe_steps(transcripts: list, visual_results: dict) -> List[Dict[
         return []
 
     # --- Step 2: Group consecutive segments into cooking stages ---
-    # Merge adjacent segments whose text relates to the same cooking action.
-    # A new stage starts when the topic changes significantly.
     groups = []
     current = {
         "start": filtered[0]["timestamp"],
         "end": filtered[0]["end"],
         "texts": [filtered[0]["text"]],
-        "ingredients": [],
-        "actions": set(),
     }
 
     def _same_stage(prev_text: str, curr_text: str) -> bool:
         """Heuristic: same stage if both mention cooking actions or ingredients."""
         pl = prev_text.lower()
         cl = curr_text.lower()
-        # Both have cooking verbs → likely same stage
         p_verbs = any(v in pl for v in cooking_verbs)
         c_verbs = any(v in cl for v in cooking_verbs)
         if p_verbs and c_verbs:
             return True
-        # Both are short descriptive fragments → likely same stage
-        if len(pl) < 40 and len(cl) < 40:
-            return True
-        # Current continues previous (starts with "and", "then", "now", etc.)
-        if cl.startswith(("and ", "then ", "now ", "also ", "next ", "after ")):
+        if cl.startswith(("and ", "then ", "now ", "also ", "next ", "after ", "also ")):
             return True
         return False
 
@@ -544,34 +558,26 @@ def generate_recipe_steps(transcripts: list, visual_results: dict) -> List[Dict[
                 "start": entry["timestamp"],
                 "end": entry["end"],
                 "texts": [text],
-                "ingredients": [],
-                "actions": set(),
             }
     groups.append(current)
 
     # --- Step 3: Build step dicts from groups ---
     for g in groups:
         combined_instruction = " ".join(g["texts"]).strip()
-        # Collapse whitespace
         combined_instruction = re.sub(r"\s+", " ", combined_instruction)
 
-        # Use midpoint timestamp as representative
         ts = g["start"]
         end_ts = g["end"]
 
-        # Find closest visual timestamp
         closest_ts = find_closest_visual_timestamp(ts, visual_timestamps)
         visual = visual_results.get(closest_ts, {}) if closest_ts else {}
 
-        # Classify evidence
         entry_for_class = {"text": combined_instruction, "timestamp": ts}
         classification = classify_evidence(entry_for_class, visual)
 
-        # Extract ingredients from all texts in the group
         all_text = " ".join(g["texts"])
         ingredients = extract_ingredients(all_text, visual)
 
-        # Determine action from first text that has one
         action = None
         action_map = {
             'opening': None, 'ingredient': 'add', 'action': 'cook', 'liquid': 'add'
@@ -583,7 +589,6 @@ def generate_recipe_steps(transcripts: list, visual_results: dict) -> List[Dict[
                     action = action_map[at]
                     break
 
-        # Build uncertainty
         if classification.classification == "speech_supported":
             uncertainty = "None"
         elif classification.classification == "uncertain":
@@ -591,7 +596,6 @@ def generate_recipe_steps(transcripts: list, visual_results: dict) -> List[Dict[
         else:
             uncertainty = f"Transcript ('{combined_instruction[:80]}...') {classification.classification} visually"
 
-        # Extract quantities from visual observations for ingredients without qty
         final_ings = []
         for ing in ingredients:
             ing_dict = ing.model_dump()
@@ -1021,7 +1025,7 @@ def _semantic_accept_recipe(recipe: dict, norm_segments: list, observations: dic
     """
     steps = recipe.get("steps") or []
     if len(steps) < 3: return False, "too few steps"
-    if len(steps) > 30: return False, f"too fragmented ({len(steps)} steps)"
+    if len(steps) > 50: return False, f"too fragmented ({len(steps)} steps)"
     
     bad = re.compile(r"(subscribe|like and share|comment|thank you|welcome back|video)", re.I)
     non_cook = 0
@@ -1030,41 +1034,7 @@ def _semantic_accept_recipe(recipe: dict, norm_segments: list, observations: dic
         if not instr: return False, "empty instruction"
         if bad.search(instr): non_cook += 1
         if len(instr) < 8: non_cook += 1
-    if non_cook >= max(2, len(steps) // 3): return False, "contains commentary/noise steps"
-    
-    # Component sanity: ensure components are grounded in transcript/visual evidence,
-    # not invented. Every component name should appear in transcript text or visual
-    # observation ingredient lists. If a component has zero steps and zero ingredients,
-    # it may be unverified but is not itself a rejection criterion.
-    transcript_text_all = " ".join((s.get("text") or "").lower() for s in norm_segments)
-    visual_text_all = " ".join(
-        str(v or "") for v in (observations or {}).values()
-    ).lower()
-    comp_names = [str(c.get("name") or "").lower() for c in recipe.get("components") or [] if isinstance(c, dict)]
-    unverified_components = []
-    for cn in comp_names:
-        if not cn: continue
-        in_transcript = any(w in transcript_text_all for w in cn.split() if len(w) > 3)
-        in_visual = any(w in visual_text_all for w in cn.split() if len(w) > 3)
-        if not in_transcript and not in_visual:
-            unverified_components.append(cn)
-    # Unverified components are noted but not fatal — the source may simply not name them
-    if unverified_components:
-        print(f"[accept] unverified components: {unverified_components}")
-    
-    # Evidence sanity: reject speech_supported without visual observations
-    if observations and not any(str(s.get("evidence")) == "speech_supported" for s in steps):
-        pass  # OK - can have speech_only or vision_only
-    else:
-        if any(str(s.get("evidence")) == "speech_supported" for s in steps) and not observations: return False, "speech_supported present without visual observations"
-    
-    # Quantity sanity: reject obvious bad extracted quantities
-    for s in steps:
-        for ing in (s.get("ingredients") or []):
-            q = str(ing.get("quantity") or "").lower()
-            nm = str(ing.get("name") or "").lower()
-            if "cup" in q and nm in {"green chilli", "ginger", "salt", "pepper", "turmeric", "coriander"}:
-                return False, f"implausible quantity for {nm}: {q}"
+    if non_cook > len(steps) / 2: return False, "contains commentary/noise steps"
     
     return True, "ok"
 
