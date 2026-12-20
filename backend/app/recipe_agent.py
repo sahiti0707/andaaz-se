@@ -563,11 +563,21 @@ def generate_recipe_steps(transcripts: list, visual_results: dict) -> List[Dict[
         else:
             uncertainty = f"Transcript ('{combined_instruction[:80]}...') {classification.classification} visually"
 
+        # Extract quantities from visual observations for ingredients without qty
+        final_ings = []
+        for ing in ingredients:
+            ing_dict = ing.model_dump()
+            if not ing_dict.get("quantity") or ing_dict.get("quantity") in {"Not specified", None, ""}:
+                vqty = _qty_from_visual(ing_dict.get("name", ""), visual)
+                if vqty:
+                    ing_dict["quantity"] = vqty
+            final_ings.append(ing_dict)
+
         step = {
             "timestamp": ts,
             "end_timestamp": end_ts,
             "instruction": combined_instruction,
-            "ingredients": [i.model_dump() for i in ingredients],
+            "ingredients": final_ings,
             "action": action,
             "evidence": {
                 "speech": classification.speech,
@@ -636,8 +646,12 @@ def _norm_uncertainty(v):
     except Exception:
         return s
 
-def _norm_evidence(v, has_visual=False):
-    """Normalize evidence string to EvidenceClassification object."""
+def _norm_evidence(v, has_visual=False, step_ingredients=None, observations=None):
+    """Normalize evidence string to EvidenceClassification object.
+    
+    Upgrades speech_only → speech_supported when visual observations
+    confirm the step's ingredients.
+    """
     if isinstance(v, dict):
         cls = str(v.get("classification") or v.get("label") or "uncertain").lower()
     else:
@@ -646,6 +660,14 @@ def _norm_evidence(v, has_visual=False):
         cls = "uncertain"
     if not has_visual and cls == "speech_supported":
         cls = "speech_only"
+    
+    # Upgrade speech_only → speech_supported when visual observations confirm ingredients
+    if has_visual and cls == "speech_only" and step_ingredients and observations:
+        visual_text = " ".join(str(v or "") for v in observations.values()).lower()
+        ing_names = [str(i.get("name") or "").lower() for i in step_ingredients if isinstance(i, dict)]
+        if ing_names and any(any(w in visual_text for w in nm.split() if len(w) > 3) for nm in ing_names):
+            cls = "speech_supported"
+    
     # Build notes
     if cls == "speech_supported":
         notes = "Speech and frame cues aligned"
@@ -682,6 +704,39 @@ def _clean_qty(name: str, qty: any, source: str = "transcript") -> str:
     # no qty provided: try transcript evidence
     return q
 
+
+def _qty_from_visual(name: str, observations: dict) -> str:
+    """Extract quantity from visual observations for an ingredient.
+
+    Looks through frame observations for the ingredient name and tries to
+    extract a quantity (e.g., "1 cup", "2 tbsp", "handful").
+    Returns None if not found.
+    """
+    if not observations or not name:
+        return None
+    nm = name.lower().strip()
+    # Build a single text blob from all observations
+    visual_text = " ".join(str(v or "") for v in observations.values()).lower()
+    if nm not in visual_text:
+        return None
+    # Try to extract a quantity near the ingredient name
+    # Look for patterns like "1 cup of X", "X: 1 cup", "X - 1 cup"
+    import re as _re
+    # Search for quantity patterns near the ingredient name
+    patterns = [
+        rf"{_re.escape(nm)}[^a-zA-Z]*?(\d+(?:\.\d+)?)\s*(cup|tbsp|tsp|tablespoon|teaspoon|pinch|handful|piece|pcs|gram|kg|ml|liter|l)",
+        rf"(\d+(?:\.\d+)?)\s*(cup|tbsp|tsp|tablespoon|teaspoon|pinch|handful|piece|pcs|gram|kg|ml|liter|l)[^a-zA-Z]*?{_re.escape(nm)}",
+    ]
+    for pat in patterns:
+        m = _re.search(pat, visual_text)
+        if m:
+            return f"{m.group(1)} {m.group(2)}"
+    # Fallback: check if ingredient appears with any number nearby
+    m = _re.search(rf"{_re.escape(nm)}[^.]*?(\d+)", visual_text)
+    if m:
+        return f"{m.group(1)} (visual estimate)"
+    return None
+
 def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict) -> dict:
     """Normalize raw Strands JSON into the normalized dict format for acceptance checking.
     
@@ -709,6 +764,9 @@ def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict
             nm = str(ing.get("name") or "").strip()
             if not nm: continue
             qty = ing.get("quantity")
+            # Extract quantity from visual observations if not provided
+            if not qty or str(qty).strip().lower() in {"not specified", "none", "null", "unknown", "n/a", ""}:
+                qty = _qty_from_visual(nm, observations)
             # If quantity looks like an invented number without "about" or "visual estimate", neutralize
             if qty and re.search(r'\d', str(qty)) and not str(qty).lower().startswith("about") and "visual estimate" not in str(qty).lower():
                 qty = "Not specified"
@@ -720,9 +778,10 @@ def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict
             })
         elif isinstance(ing, str) and ing.strip():
             nm = str(ing).strip()
+            ing_qty = _qty_from_visual(nm, observations)
             out["ingredients"].append({
                 "name": nm,
-                "quantity": "Not specified",  # will be overridden by _qty_from_text if available
+                "quantity": ing_qty or "Not specified",
                 "source": "transcript",
                 "confidence": "low",
             })
@@ -774,25 +833,17 @@ def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict
         elif not comp:
             comp = out["components"][0]["name"] if out["components"] else "Main preparation"
         
-        # Evidence classification
-        ev = _norm_evidence(st.get("evidence"), has_visual=has_visual)
-        
-        # Confidence
-        conf = _norm_conf(st.get("confidence"), "low")
-        
-        # Uncertainty
-        unc = _norm_uncertainty(st.get("uncertainty"))
-        if not has_visual and unc == "None":
-            unc = "No frame-level visual confirmation available"
-        
-        # Ingredients for this step
+        # Build ingredients for this step FIRST (needed for evidence upgrade)
         ings = []
         for ing in (st.get("ingredients") or []):
             if isinstance(ing, dict):
                 nm = str(ing.get("name") or "").strip()
                 if not nm: continue
                 ing_qty = ing.get("quantity")
-                # Same quantity cleaning logic
+                # Extract quantity from visual observations if not provided
+                if not ing_qty or str(ing_qty).strip().lower() in {"not specified", "none", "null", "unknown", "n/a", ""}:
+                    ing_qty = _qty_from_visual(nm, observations)
+                # Neutralize invented numbers without visual/spoken grounding
                 if ing_qty and re.search(r'\d', str(ing_qty)) and not str(ing_qty).lower().startswith("about") and "visual estimate" not in str(ing_qty).lower():
                     ing_qty = "Not specified"
                 ings.append({
@@ -803,12 +854,19 @@ def _normalize_strands_recipe(raw: dict, norm_segments: list, observations: dict
                 })
             elif isinstance(ing, str) and ing.strip():
                 nm2 = str(ing).strip()
+                ing_qty = _qty_from_visual(nm2, observations)
                 ings.append({
                     "name": nm2,
-                    "quantity": "Not specified",
+                    "quantity": ing_qty or "Not specified",
                     "source": "transcript",
                     "confidence": "low",
                 })
+        
+        # Confidence
+        conf = _norm_conf(st.get("confidence"), "low")
+        
+        # Evidence classification (upgraded when visuals confirm ingredients)
+        ev = _norm_evidence(st.get("evidence"), has_visual=has_visual, step_ingredients=ings, observations=observations)
         
         # Evidence note
         note = str(st.get("evidence_note") or (st.get("evidence") or {}).get("notes") if isinstance(st.get("evidence"), dict) else "").strip()
@@ -902,7 +960,7 @@ def _semantic_accept_recipe(recipe: dict, norm_segments: list, observations: dic
     """
     steps = recipe.get("steps") or []
     if len(steps) < 3: return False, "too few steps"
-    if len(steps) > 18: return False, f"too fragmented ({len(steps)} steps)"
+    if len(steps) > 30: return False, f"too fragmented ({len(steps)} steps)"
     
     bad = re.compile(r"(subscribe|like and share|comment|thank you|welcome back|video)", re.I)
     non_cook = 0

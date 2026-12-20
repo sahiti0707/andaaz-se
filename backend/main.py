@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "http://127.0.0.1:3001"],
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3001", "http://127.0.0.1:3001"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"]
@@ -463,7 +463,11 @@ def generate_recipe(request: GenerateRecipeRequest):
                 "Max 3 components, max 8 steps. No markdown, no extra text. "
                 "Each step has timestamp,end_timestamp,component,instruction,action,ingredients[{name,quantity}],"
                 "evidence,confidence,uncertainty,evidence_note. "
-                "Use evidence only. Unknown quantity => Not specified. "
+                "Use evidence only. For quantities: use spoken values exactly; "
+                "use visual estimate labeled as 'about X (visual estimate)' only when "
+                "the frame shows a measurable amount; else 'Not specified'. "
+                "Classify evidence as speech_supported when both speech and visuals align, "
+                "speech_only when only speech supports it, vision_only when only visuals support it. "
                 "Group related actions into cookable stages, not transcript lines. "
                 "Write specific, differentiated instructions (not generic repeats). "
                 "Assign each step to the correct component. Do not repeat transcript."
